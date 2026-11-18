@@ -7,7 +7,7 @@ double getFeatureScore(double value, double critical) {
 	return 0.0;
 }
 
-void computeTraversability(GridMap& map, const CostMapParameters& parameters) {
+void computeTraversability(GridMap& map, const TraversabilityParameters& parameters) {
 	map.addLayer("traversability", GridMap::getUnknownValue());
 	std::vector<float>& traversability = map.getLayer("traversability");
 	const std::vector<float>& slope = map.getLayer("slope");

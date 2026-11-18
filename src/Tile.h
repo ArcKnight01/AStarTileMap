@@ -8,6 +8,8 @@
 #include <vector>
 #include <string>
 #include "CostMapParameters.h"
+#include "PlannerParameters.h"
+#include "TraversabilityParameters.h"
 #include "GridMap.h"
 #include "PathPlanner.h"
 #include "TerrainBrush.h"
@@ -83,7 +85,10 @@ enum class PlacementOption {
 class Board {
 public:
 	GridMap map;                  //all layers ("elevation", ..., "cost"); the planner reads "cost"
-	CostMapParameters parameters; //lethal cost, cost weight, etc. (core/CostMapParameters.h)
+	//one parameter set per core module (each module only sees its own); keep the two lethalCost values equal
+	TraversabilityParameters traversabilityParameters; //feature windows, critical values, weights (core/traversability_estimation)
+	CostMapParameters costMapParameters;               //threshold, lethal cost, inflation, unknown policy (core/costmap)
+	PlannerParameters plannerParameters;               //lethal cost, cost weight, corner cutting (core/path_planner)
 
 	float boardH, boardW; //board width and height in pixels
 	float tileH, tileW;   //cell width and height in pixels (board size / map size)
@@ -119,7 +124,8 @@ public:
 	std::vector<int> prunedTiles;
 	std::vector<Waypoint> waypoints;
 	bool showWaypoints = false; //the panel's Waypoints toggle / W
-	double pathCost = 0;   //total step cost of the path (Rajput eq. 3.8)
+	double pathCost = 0;   //total step cost of the path (core/path_planner: metres weighted by 1 + costWeight * cost)
+	PlanStatus planStatus = PlanStatus::NoPath; //why the last plan has or has no path (start not walkable, ...)
 	bool navDirty = true;  //set when start / end / the map change; main() then re-plans
 
 	/**

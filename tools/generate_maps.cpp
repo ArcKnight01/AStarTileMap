@@ -10,12 +10,22 @@
 #include <vector>
 #include "CostMap.h"
 #include "CostMapParameters.h"
+#include "PlannerParameters.h"
+#include "TerrainPipeline.h"
+#include "TraversabilityParameters.h"
 #include "GridMap.h"
 #include "GridMapFile.h"
 #include "PathPlanner.h"
 #include "TerrainGenerator.h"
 
 //72 cells: the app's 720 px map gives 10 px cells, so the 10 px wall sprite draws 1:1 and the 20 px floor sprites at half size
+// One parameter set per core module (each module only sees its own).
+struct Parameters {
+	TraversabilityParameters traversability;
+	CostMapParameters costMap;
+	PlannerParameters planner;
+};
+
 static const int SIZE = 72;           //cells per side
 static const double RESOLUTION = 0.1; //m per cell -> a 7.2 m x 7.2 m map
 //how rugged the rugged map is (metres)
@@ -30,17 +40,17 @@ static double RUGGED_DUNES = 0.06, RUGGED_RIPPLES = 0.02, RUGGED_NOISE = 0.008;
  * @param start       Start cell index (row * columns + column).
  * @param end         End cell index (row * columns + column).
  */
-static void printSummary(const char* name, const GridMap& map, const CostMapParameters& parameters, int start, int end) {
+static void printSummary(const char* name, const GridMap& map, const Parameters& parameters, int start, int end) {
 	const std::vector<float>& cost = map.getLayer("cost");
 	int lethal = 0, zero = 0;
 	double sum = 0;
 	for (float c : cost) {
-		if (isLethal(c, parameters)) lethal++;
+		if (isLethal(c, parameters.costMap)) lethal++;
 		else { sum += c; if (c == 0.f) zero++; }
 	}
 	int walkable = map.getCellCount() - lethal;
-	PathResult astar = pathfindingAstar(map, parameters, start, end);
-	PathResult bfs = pathfindingBFS(map, parameters, start, end);
+	PathResult astar = pathfindingAstar(map, parameters.planner, start, end);
+	PathResult bfs = pathfindingBFS(map, parameters.planner, start, end);
 	std::printf("%-8s lethal %5.1f%%  zero-cost %5.1f%%  mean walkable cost %.3f | A*: %zu cells, cost %.1f | BFS: %zu cells, cost %.1f\n",
 		name, 100.0 * lethal / map.getCellCount(), 100.0 * zero / map.getCellCount(), walkable ? sum / walkable : 0.0,
 		astar.path.size(), astar.cost, bfs.path.size(), bfs.cost);
@@ -52,9 +62,9 @@ static void printSummary(const char* name, const GridMap& map, const CostMapPara
  * @param parameters  Cost-map parameters for the pipeline.
  * @return            The SIZE x SIZE flat map with its cost layer.
  */
-static GridMap buildFlat(const CostMapParameters& parameters) {
+static GridMap buildFlat(const Parameters& parameters) {
 	GridMap map = createFlatMap(SIZE, SIZE, RESOLUTION);
-	runCostMapPipeline(map, parameters);
+	runCostMapPipeline(map, parameters.traversability, parameters.costMap);
 	return map;
 }
 
@@ -64,7 +74,7 @@ static GridMap buildFlat(const CostMapParameters& parameters) {
  * @param parameters  Cost-map parameters for the pipeline.
  * @return            The SIZE x SIZE rugged map with its cost layer.
  */
-static GridMap buildRugged(const CostMapParameters& parameters) {
+static GridMap buildRugged(const Parameters& parameters) {
 	GridMap map = createFlatMap(SIZE, SIZE, RESOLUTION);
 	addDunes(map, RUGGED_DUNES, 2.4, 3.0, 0.6);    //long rolling dunes
 	addDunes(map, RUGGED_RIPPLES, 1.0, 1.2, 1.7);  //shorter ripples on top
@@ -74,7 +84,7 @@ static GridMap buildRugged(const CostMapParameters& parameters) {
 	addHill(map, 58, 54, 0.30, 0.50);
 	addHill(map, 13, 58, 0.30, 0.35);
 	addNoise(map, RUGGED_NOISE, 7);                //surface roughness everywhere
-	runCostMapPipeline(map, parameters);
+	runCostMapPipeline(map, parameters.traversability, parameters.costMap);
 	return map;
 }
 
@@ -87,7 +97,7 @@ static GridMap buildRugged(const CostMapParameters& parameters) {
  * @param end         Output: end cell index (row * columns + column), -1 = none in the file.
  * @return            True on success; false if maps/dungeon.txt is missing or not 20 x 20.
  */
-static bool buildDungeon(const CostMapParameters& parameters, GridMap& map, int& start, int& end) {
+static bool buildDungeon(const Parameters& parameters, GridMap& map, int& start, int& end) {
 	//old format: 400 numbers (0 ground, 1 wall, 2 start, 3 end), row by row, for a 20 x 20 map
 	std::ifstream file("maps/dungeon.txt");
 	std::vector<int> tiles;
@@ -108,7 +118,7 @@ static bool buildDungeon(const CostMapParameters& parameters, GridMap& map, int&
 			if (tiles[tile] == 1) {
 				int index = map.getIndex(column, row);
 				elevation[index] = 0.5f;               //walls drawn as 0.5 m blocks
-				cost[index] = parameters.lethalCost;   //and lethal
+				cost[index] = parameters.costMap.lethalCost;   //and lethal
 			}
 		}
 	}
@@ -138,7 +148,7 @@ static const Pass PASSES[3] = {
  * @param parameters  Cost-map parameters for the pipeline.
  * @return            The SIZE x SIZE hybrid map with its cost layer.
  */
-static GridMap buildHybrid(const CostMapParameters& parameters) {
+static GridMap buildHybrid(const Parameters& parameters) {
 	GridMap map = createFlatMap(SIZE, SIZE, RESOLUTION);
 	//dungeon zone (rows 0-33): two 0.5 m walls make a zig-zag corridor down from the top-left room
 	addBlock(map, 0, 10, 51, 11, 0.5);   //wall with a gap on the right
@@ -169,7 +179,7 @@ static GridMap buildHybrid(const CostMapParameters& parameters) {
 		}
 		addNoiseInRectangle(map, pass.column0, RIDGE_ROW0 - 2, pass.column1, RIDGE_ROW1 + 2, pass.noise, seed++);
 	}
-	runCostMapPipeline(map, parameters);
+	runCostMapPipeline(map, parameters.traversability, parameters.costMap);
 	return map;
 }
 
@@ -181,12 +191,12 @@ static GridMap buildHybrid(const CostMapParameters& parameters) {
  * @param start       Start cell index (row * columns + column).
  * @param end         End cell index (row * columns + column).
  */
-static void checkHybrid(const GridMap& map, const CostMapParameters& parameters, int start, int end) {
+static void checkHybrid(const GridMap& map, const Parameters& parameters, int start, int end) {
 	GridMap zeroOnly = map;
 	for (float& c : zeroOnly.getLayer("cost")) {
-		if (c > 0.f) c = parameters.lethalCost;
+		if (c > 0.f) c = parameters.costMap.lethalCost;
 	}
-	bool zeroCostRouteExists = !pathfindingBFS(zeroOnly, parameters, start, end).path.empty();
+	bool zeroCostRouteExists = !pathfindingBFS(zeroOnly, parameters.planner, start, end).path.empty();
 	std::printf("         hybrid checks: route avoiding all rugged (cost > 0) cells: %s\n",
 		zeroCostRouteExists ? "EXISTS (bad)" : "none (good)");
 	//each pass on its own is a way through: block the other two passes and a path must still exist
@@ -198,11 +208,11 @@ static void checkHybrid(const GridMap& map, const CostMapParameters& parameters,
 			if (other == p) continue;
 			for (int row = RIDGE_ROW0; row <= RIDGE_ROW1; row++) {
 				for (int column = PASSES[other].column0; column <= PASSES[other].column1; column++) {
-					blocked[onlyThisPass.getIndex(column, row)] = parameters.lethalCost;
+					blocked[onlyThisPass.getIndex(column, row)] = parameters.costMap.lethalCost;
 				}
 			}
 		}
-		PathResult through = pathfindingAstar(onlyThisPass, parameters, start, end);
+		PathResult through = pathfindingAstar(onlyThisPass, parameters.planner, start, end);
 		std::printf("         pass %d alone: %s (cost %.1f)\n", p + 1, through.path.empty() ? "NO PATH (bad)" : "path exists", through.cost);
 	}
 	for (int p = 0; p < 3; p++) {
@@ -210,7 +220,7 @@ static void checkHybrid(const GridMap& map, const CostMapParameters& parameters,
 		for (int row = RIDGE_ROW0; row <= RIDGE_ROW1; row++) {
 			for (int column = PASSES[p].column0; column <= PASSES[p].column1; column++) {
 				float c = cost[map.getIndex(column, row)];
-				if (!isLethal(c, parameters)) { sum += c; count++; }
+				if (!isLethal(c, parameters.costMap)) { sum += c; count++; }
 			}
 		}
 		std::printf("         pass %d (columns %d-%d): %d walkable cells, mean cost %.3f\n",
@@ -224,7 +234,7 @@ static void checkHybrid(const GridMap& map, const CostMapParameters& parameters,
  * @return  Exit code: 0 on success.
  */
 int main() {
-	CostMapParameters parameters;
+	Parameters parameters;
 
 	GridMap flat = buildFlat(parameters);
 	int flatStart = flat.getIndex(5, 66), flatEnd = flat.getIndex(66, 5);

@@ -11,7 +11,7 @@ get_filename_component(PACKAGE_DIR "${CMAKE_CURRENT_LIST_DIR}" REALPATH)
 set(TERRAIN_PLANNER_REPO_DIR "${PACKAGE_DIR}/../.." CACHE PATH "The AStarTileMap repo (holds core/, maps/, tests/)")
 get_filename_component(REPO_DIR "${TERRAIN_PLANNER_REPO_DIR}" REALPATH)
 set(CORE_DIR "${REPO_DIR}/core")
-if(NOT EXISTS "${CORE_DIR}/GridMap.h")
+if(NOT EXISTS "${CORE_DIR}/CMakeLists.txt")
   message(FATAL_ERROR "terrain_planner: no core/ at ${CORE_DIR}. Set -DTERRAIN_PLANNER_REPO_DIR=<AStarTileMap repo>.")
 endif()
 
@@ -27,22 +27,9 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 
-add_library(costmap_core STATIC
-  ${CORE_DIR}/GridMap.cpp
-  ${CORE_DIR}/GridMapFile.cpp
-  ${CORE_DIR}/TerrainGenerator.cpp
-  ${CORE_DIR}/TerrainFeatures.cpp
-  ${CORE_DIR}/Traversability.cpp
-  ${CORE_DIR}/CostMap.cpp
-  ${CORE_DIR}/PathPlanner.cpp
-  ${CORE_DIR}/Waypoints.cpp
-  ${CORE_DIR}/RosExport.cpp
-)
-target_include_directories(costmap_core PUBLIC ${CORE_DIR})
-set_target_properties(costmap_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-# --- path -> waypoints: now core/Waypoints.cpp (in costmap_core above), shared with the app
-# (was: add_library(terrain_planner_waypoints STATIC src/Waypoints.cpp), this package's own copy)
+# the core modules (core/CMakeLists.txt): terrain_grid, traversability_estimation, terrain_costmap, terrain_pipeline,
+# path_planner, terrain_waypoints, terrain_export, and terrain_core (all of them). Static and position independent.
+add_subdirectory(${CORE_DIR} core)
 
 # --- the ROS layer, as components (one process or several)
 add_library(terrain_planner_nodes SHARED
@@ -55,7 +42,7 @@ add_library(terrain_planner_nodes SHARED
 target_include_directories(terrain_planner_nodes PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
-target_link_libraries(terrain_planner_nodes costmap_core)
+target_link_libraries(terrain_planner_nodes terrain_pipeline path_planner terrain_waypoints)
 ament_target_dependencies(terrain_planner_nodes
   rclcpp rclcpp_components grid_map_ros grid_map_msgs nav_msgs geometry_msgs visualization_msgs
   tf2 tf2_ros tf2_geometry_msgs)
@@ -67,7 +54,7 @@ rclcpp_components_register_node(terrain_planner_nodes
 rclcpp_components_register_node(terrain_planner_nodes
   PLUGIN "terrain_planner::GridMapFilePublisher" EXECUTABLE gridmap_file_publisher)
 
-install(TARGETS terrain_planner_nodes costmap_core
+install(TARGETS terrain_planner_nodes
   LIBRARY DESTINATION lib
   ARCHIVE DESTINATION lib
   RUNTIME DESTINATION bin)
@@ -84,11 +71,11 @@ if(BUILD_TESTING)
   target_link_libraries(test_conversion terrain_planner_nodes)
 
   ament_add_gtest(test_waypoints test/test_waypoints.cpp)
-  target_link_libraries(test_waypoints costmap_core) #core/Waypoints (was terrain_planner_waypoints)
+  target_link_libraries(test_waypoints terrain_waypoints)
 
   # the repo's own core tests (a plain executable, non-zero on failure); run from the repo so maps/ is found
   add_executable(test_costmap ${REPO_DIR}/tests/test_costmap.cpp)
-  target_link_libraries(test_costmap costmap_core)
+  target_link_libraries(test_costmap terrain_core)
   add_test(NAME test_costmap COMMAND test_costmap WORKING_DIRECTORY ${REPO_DIR})
 endif()
 

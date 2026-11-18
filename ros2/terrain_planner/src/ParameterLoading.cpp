@@ -27,9 +27,9 @@ static std::string getUnknownPolicyName(UnknownPolicy policy) {
 	}
 }
 
-CostMapParameters declareCostMapParameters(rclcpp::Node& node) {
-	const CostMapParameters defaults;
-	CostMapParameters p;
+TraversabilityParameters declareTraversabilityParameters(rclcpp::Node& node) {
+	const TraversabilityParameters defaults;
+	TraversabilityParameters p;
 	p.slopeRadius = node.declare_parameter("slope_radius", defaults.slopeRadius);
 	p.roughnessRadius = node.declare_parameter("roughness_radius", defaults.roughnessRadius);
 	p.stepRadius = node.declare_parameter("step_radius", defaults.stepRadius);
@@ -40,6 +40,12 @@ CostMapParameters declareCostMapParameters(rclcpp::Node& node) {
 	p.roughnessWeight = node.declare_parameter("weight_roughness", defaults.roughnessWeight);
 	p.stepWeight = node.declare_parameter("weight_step", defaults.stepWeight);
 	p.zeroIfAnyCritical = node.declare_parameter("zero_if_any_critical", defaults.zeroIfAnyCritical);
+	return p;
+}
+
+CostMapParameters declareCostMapParameters(rclcpp::Node& node) {
+	const CostMapParameters defaults;
+	CostMapParameters p;
 	p.traversabilityThreshold = node.declare_parameter("traversability_threshold", defaults.traversabilityThreshold);
 	p.lethalCost = (float)node.declare_parameter("lethal_cost", (double)defaults.lethalCost);
 	p.inflationRadius = node.declare_parameter("inflation_radius", defaults.inflationRadius);
@@ -49,8 +55,68 @@ CostMapParameters declareCostMapParameters(rclcpp::Node& node) {
 		p.unknownPolicy = UnknownPolicy::Lethal;
 	}
 	p.unknownCost = (float)node.declare_parameter("unknown_cost", (double)defaults.unknownCost);
-	p.costWeight = node.declare_parameter("cost_weight", defaults.costWeight);
 	return p;
+}
+
+PlannerParameters declarePlannerParameters(rclcpp::Node& node) {
+	const PlannerParameters defaults;
+	PlannerParameters p;
+	p.lethalCost = (float)node.declare_parameter("lethal_cost", (double)defaults.lethalCost);
+	p.costWeight = node.declare_parameter("cost_weight", defaults.costWeight);
+	p.allowCornerCutting = node.declare_parameter("allow_corner_cutting", defaults.allowCornerCutting);
+	return p;
+}
+
+/**
+ * Set a number field from a parameter, refusing negative values.
+ *
+ * @param parameter  The changed parameter (a double).
+ * @param field      The struct field to set.
+ * @param reason     Set when the value is refused.
+ * @return           False if the value is negative.
+ */
+static bool setNonNegative(const rclcpp::Parameter& parameter, double& field, std::string& reason) {
+	double value = parameter.as_double();
+	if (value < 0) { reason = parameter.get_name() + " must be >= 0"; return false; }
+	field = value;
+	return true;
+}
+
+/**
+ * Set lethal_cost from a parameter, refusing values <= 0.
+ *
+ * @param parameter  The changed parameter (a double).
+ * @param field      The struct's lethalCost.
+ * @param reason     Set when the value is refused.
+ * @return           False if the value is <= 0.
+ */
+static bool setLethalCost(const rclcpp::Parameter& parameter, float& field, std::string& reason) {
+	if (parameter.as_double() <= 0) { reason = "lethal_cost must be > 0"; return false; }
+	field = (float)parameter.as_double();
+	return true;
+}
+
+bool applyTraversabilityParameter(const rclcpp::Parameter& parameter, TraversabilityParameters& p, std::string& reason) {
+	const std::string& name = parameter.get_name();
+	try {
+		if (name == "zero_if_any_critical") { p.zeroIfAnyCritical = parameter.as_bool(); return true; }
+		double* field = nullptr;
+		if (name == "slope_radius") field = &p.slopeRadius;
+		else if (name == "roughness_radius") field = &p.roughnessRadius;
+		else if (name == "step_radius") field = &p.stepRadius;
+		else if (name == "critical_slope") field = &p.criticalSlope;
+		else if (name == "critical_roughness") field = &p.criticalRoughness;
+		else if (name == "critical_step") field = &p.criticalStep;
+		else if (name == "weight_slope") field = &p.slopeWeight;
+		else if (name == "weight_roughness") field = &p.roughnessWeight;
+		else if (name == "weight_step") field = &p.stepWeight;
+		if (field) return setNonNegative(parameter, *field, reason);
+	}
+	catch (const rclcpp::ParameterTypeException& error) {
+		reason = name + ": " + error.what();
+		return false;
+	}
+	return true; //another module's parameter
 }
 
 bool applyCostMapParameter(const rclcpp::Parameter& parameter, CostMapParameters& p, std::string& reason) {
@@ -63,56 +129,30 @@ bool applyCostMapParameter(const rclcpp::Parameter& parameter, CostMapParameters
 			}
 			return true;
 		}
-		if (name == "zero_if_any_critical") { p.zeroIfAnyCritical = parameter.as_bool(); return true; }
-
-		//every other one is a number
-		double* field = nullptr;
-		if (name == "slope_radius") field = &p.slopeRadius;
-		else if (name == "roughness_radius") field = &p.roughnessRadius;
-		else if (name == "step_radius") field = &p.stepRadius;
-		else if (name == "critical_slope") field = &p.criticalSlope;
-		else if (name == "critical_roughness") field = &p.criticalRoughness;
-		else if (name == "critical_step") field = &p.criticalStep;
-		else if (name == "weight_slope") field = &p.slopeWeight;
-		else if (name == "weight_roughness") field = &p.roughnessWeight;
-		else if (name == "weight_step") field = &p.stepWeight;
-		else if (name == "traversability_threshold") field = &p.traversabilityThreshold;
-		else if (name == "inflation_radius") field = &p.inflationRadius;
-		else if (name == "cost_weight") field = &p.costWeight;
-
-		if (field) {
-			double value = parameter.as_double();
-			if (value < 0) { reason = name + " must be >= 0"; return false; }
-			*field = value;
-			return true;
-		}
-		if (name == "lethal_cost") {
-			if (parameter.as_double() <= 0) { reason = "lethal_cost must be > 0"; return false; }
-			p.lethalCost = (float)parameter.as_double();
-			return true;
-		}
+		if (name == "traversability_threshold") return setNonNegative(parameter, p.traversabilityThreshold, reason);
+		if (name == "inflation_radius") return setNonNegative(parameter, p.inflationRadius, reason);
+		if (name == "lethal_cost") return setLethalCost(parameter, p.lethalCost, reason);
 		if (name == "unknown_cost") { p.unknownCost = (float)parameter.as_double(); return true; }
 	}
 	catch (const rclcpp::ParameterTypeException& error) {
 		reason = name + ": " + error.what();
 		return false;
 	}
-	return true; //not a cost map parameter: someone else's
+	return true; //another module's parameter
 }
 
-rcl_interfaces::msg::SetParametersResult applyCostMapParameters(const std::vector<rclcpp::Parameter>& changed,
-	CostMapParameters& parameters) {
-	rcl_interfaces::msg::SetParametersResult result;
-	result.successful = true;
-	CostMapParameters updated = parameters;
-	for (const rclcpp::Parameter& parameter : changed) {
-		if (!applyCostMapParameter(parameter, updated, result.reason)) {
-			result.successful = false;
-			return result;
-		}
+bool applyPlannerParameter(const rclcpp::Parameter& parameter, PlannerParameters& p, std::string& reason) {
+	const std::string& name = parameter.get_name();
+	try {
+		if (name == "allow_corner_cutting") { p.allowCornerCutting = parameter.as_bool(); return true; }
+		if (name == "cost_weight") return setNonNegative(parameter, p.costWeight, reason);
+		if (name == "lethal_cost") return setLethalCost(parameter, p.lethalCost, reason);
 	}
-	parameters = updated;
-	return result;
+	catch (const rclcpp::ParameterTypeException& error) {
+		reason = name + ": " + error.what();
+		return false;
+	}
+	return true; //another module's parameter
 }
 
 } // namespace terrain_planner

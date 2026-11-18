@@ -2,16 +2,17 @@
 #include <limits>
 #include <string>
 #include <vector>
-#include "CostMapParameters.h"
 #include "GridMap.h"
+#include "PlannerParameters.h"
 
 // From a path of cells to (x, y, yaw, time) waypoints for the controller (ROS2_PLAN.md section 6).
 // Plain C++ (no SFML, no ROS), shared by the app and ros2/terrain_planner's planner_node.
 //
 //   1. prune   (Rajput 2023, thesis Algorithm 3, after Noreen et al. 2019): keep a cell only where the straight line from
 //              the last kept cell stops being allowed. Allowed (our rule, ROS2_PLAN.md): it passes through no lethal or
-//              unknown cell, and it costs no more than the cells it replaces (eq. 3.8 terms), so it never cuts across
-//              costly ground that A* went around. Touching a lethal cell's corner is allowed, as for A*'s diagonal steps.
+//              unknown cell, and it costs no more than the cells it replaces (the planner's own cost: the integral of
+//              1 + costWeight * cost along the line), so it never cuts across costly ground that A* went around.
+//              Touching a lethal cell's corner is allowed only if the planner allows corner cutting.
 //   2. sample  every corner of the pruned path is a waypoint; each straight stretch is split into equal pieces of at
 //              most `spacing` metres.
 //   3. heading toward the next waypoint; the last one takes the goal's yaw (or keeps the last heading).
@@ -49,31 +50,36 @@ struct WaypointParameters {
  * @param fromCell          First cell (row * columns + column).
  * @param toCell            Last cell.
  * @param onlyCornerTouched If given, filled with one flag per returned cell: true for the side cells of a grid corner.
+ * @param lengthFractions   If given, filled with the share of the line inside each returned cell (they sum to 1; 0 for
+ *                          a cell only touched at a corner).
  * @return                  Cells from fromCell to toCell; where the line passes exactly through a grid corner, both side cells too.
  */
-std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell, std::vector<bool>* onlyCornerTouched = nullptr);
+std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell, std::vector<bool>* onlyCornerTouched = nullptr,
+	std::vector<double>* lengthFractions = nullptr);
 
 /**
- * Compute the cost of going straight from one cell to another, in the terms of eq. 3.8.
+ * Compute the cost of going straight from one cell to another, in the planner's terms (getStepCost).
  *
  * @param map         The map (its "cost" layer).
- * @param parameters  Cost map parameters (lethalCost, costWeight).
+ * @param parameters  Planner parameters (lethalCost, costWeight, allowCornerCutting).
  * @param fromCell    First cell.
  * @param toCell      Last cell.
- * @return            Distance in cells + costWeight * cost of every cell it passes through; infinity if one is lethal or unknown.
- *                    (A cell only touched at a grid corner neither blocks nor costs, the same as A*'s own diagonal steps.)
+ * @return            length (m) * sum over the cells of ( share of the line in the cell ) * ( 1 + costWeight * cost );
+ *                    infinity if a cell it passes through is lethal or unknown. A cell only touched at a grid corner
+ *                    costs nothing, and blocks only when corner cutting is off. For two neighbours this equals
+ *                    getStepCost, so a pruned line and A*'s path are costed the same way.
  */
-double computeSegmentCost(const GridMap& map, const CostMapParameters& parameters, int fromCell, int toCell);
+double computeSegmentCost(const GridMap& map, const PlannerParameters& parameters, int fromCell, int toCell);
 
 /**
  * Prune a path (thesis Algorithm 3): replace runs of cells by straight lines wherever the line is allowed.
  *
  * @param map         The map (its "cost" layer).
- * @param parameters  Cost map parameters.
+ * @param parameters  Planner parameters (the same ones that planned the path).
  * @param path        Cells from start to end (an A* path).
  * @return            The kept cells, the first and last always among them.
  */
-std::vector<int> prunePath(const GridMap& map, const CostMapParameters& parameters, const std::vector<int>& path);
+std::vector<int> prunePath(const GridMap& map, const PlannerParameters& parameters, const std::vector<int>& path);
 
 /**
  * Get the waypoint positions along a pruned path: every corner, plus equal pieces of at most spacing between them.

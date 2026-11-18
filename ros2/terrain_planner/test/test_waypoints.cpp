@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <gtest/gtest.h>
-#include "CostMap.h"
+#include "CostValues.h"
 #include "PathPlanner.h"
 #include "Waypoints.h" //core/Waypoints.h (was terrain_planner/Waypoints.h)
 
@@ -35,7 +35,7 @@ static GridMap makeFlatCostMap(int columns, int rows) {
 
 TEST(Waypoints, StraightPathPrunesToItsEnds) {
 	GridMap map = makeFlatCostMap(20, 5);
-	CostMapParameters parameters;
+	PlannerParameters parameters;
 	std::vector<int> path;
 	for (int column = 0; column < 20; column++) path.push_back(map.getIndex(column, 2));
 	std::vector<int> pruned = prunePath(map, parameters, path);
@@ -46,8 +46,7 @@ TEST(Waypoints, StraightPathPrunesToItsEnds) {
 
 TEST(Waypoints, PruningNeverCrossesALethalCell) {
 	GridMap map = makeFlatCostMap(10, 10);
-	CostMapParameters parameters;
-	parameters.inflationRadius = 0;
+	PlannerParameters parameters;
 	for (int row = 0; row < 8; row++) map.at("cost", 5, row) = parameters.lethalCost; //a wall with a gap at the bottom
 	PathResult result = findPath(map, parameters, PathAlgorithm::AStar, map.getIndex(0, 0), map.getIndex(9, 0));
 	ASSERT_FALSE(result.path.empty());
@@ -57,7 +56,7 @@ TEST(Waypoints, PruningNeverCrossesALethalCell) {
 		//(was: every cell getCellsOnSegment returns must be walkable; the exact walk now also returns the cells whose corner
 		//a line only touches, as A*'s own diagonal step past the wall's end does, so check for crossing a cell's inside)
 		for (int cell = 0; cell < map.getCellCount(); cell++) {
-			if (isLethal(map.getLayer("cost")[cell], parameters)) {
+			if (isLethalCost(map.getLayer("cost")[cell], parameters.lethalCost)) {
 				EXPECT_FALSE(crossesCellInside(map, pruned[i - 1], pruned[i], cell)) << "segment " << i << " crosses the wall";
 			}
 		}

@@ -6,6 +6,7 @@
 #include <sstream>
 #include <iostream>
 #include "CostMap.h"
+#include "TerrainPipeline.h"
 #include "GridMapFile.h"
 
 using namespace std;
@@ -153,7 +154,7 @@ void Board::importBoard(string& name) {
 		if (!map.hasLayer("elevation")) {
 			map.addLayer("elevation", 0.f);
 		}
-		runCostMapPipeline(map, parameters);
+		runCostMapPipeline(map, traversabilityParameters, costMapParameters);
 	}
 	startPos = start;
 	endPos = end;
@@ -195,14 +196,16 @@ void Board::replan(PathAlgorithm algorithm) {
 		prunedTiles.clear();
 		waypoints.clear();
 		pathCost = 0;
+		planStatus = PlanStatus::NoPath;
 		return;
 	}
-	PathResult result = findPath(map, parameters, algorithm, startPos, endPos);
+	PathResult result = findPath(map, plannerParameters, algorithm, startPos, endPos);
+	planStatus = result.status;
 	pathTiles = result.path;
 	searchedTiles = result.searchedCells;
 	pathCost = result.cost;
 	//the waypoints a controller would follow (no goal heading in the app, so the last keeps the last stretch's)
-	prunedTiles = prunePath(map, parameters, pathTiles);
+	prunedTiles = prunePath(map, plannerParameters, pathTiles);
 	waypoints = makeWaypoints(map, prunedTiles, waypointParameters);
 }
 
@@ -281,11 +284,11 @@ void Board::getViewRange(float& lowest, float& highest) const {
 	switch (view) {
 	case MapView::Terrain:
 	case MapView::Elevation:      lowest = -elevationExtent; highest = elevationExtent; return;
-	case MapView::Cost:           highest = (float)(1.0 - parameters.traversabilityThreshold); return; //traversable costs: 0 .. 0.5
+	case MapView::Cost:           highest = (float)(1.0 - costMapParameters.traversabilityThreshold); return; //traversable costs: 0 .. 0.5
 	case MapView::Traversability: highest = 1.f; return;
-	case MapView::Slope:          highest = (float)parameters.criticalSlope; return;
-	case MapView::Roughness:      highest = (float)parameters.criticalRoughness; return;
-	case MapView::Step:           highest = (float)parameters.criticalStep; return;
+	case MapView::Slope:          highest = (float)traversabilityParameters.criticalSlope; return;
+	case MapView::Roughness:      highest = (float)traversabilityParameters.criticalRoughness; return;
+	case MapView::Step:           highest = (float)traversabilityParameters.criticalStep; return;
 	}
 	highest = 1.f;
 }
@@ -310,7 +313,7 @@ sf::Color Board::getValueColor(float value) {
 
 
 	if (GridMap::isUnknown(value)) return sf::Color(0, 0, 0);
-	if (view == MapView::Cost && isLethal(value, parameters)) return getLethalColor(colorMap);
+	if (view == MapView::Cost && isLethal(value, costMapParameters)) return getLethalColor(colorMap);
 	float lowest, highest;
 	getViewRange(lowest, highest);
 	double amount = (value - lowest) / (highest - lowest);
@@ -528,6 +531,19 @@ void Board::drawBoard(sf::RenderTarget& window) {
 	window.draw(lightCells[StartLight], &startLightTexture);
 	window.draw(lightCells[EndLight], &endLightTexture);
 
+	//a start or end the planner refused (lethal or unknown, e.g. painted over after it was placed): a red frame on it,
+	//and the panel says why (getPlanStatusText). The planner never moves the start; the user moves it or the terrain.
+	auto frameCell = [&](int cell) {
+		sf::RectangleShape frame(sf::Vector2f(tileW - 2.f, tileH - 2.f));
+		frame.setPosition(getTilePos(cell) + sf::Vector2f(1.f, 1.f));
+		frame.setFillColor(sf::Color::Transparent);
+		frame.setOutlineColor(sf::Color(230, 30, 30));
+		frame.setOutlineThickness(2.f);
+		window.draw(frame);
+	};
+	if (planStatus == PlanStatus::StartNotWalkable && startExists) frameCell(startPos);
+	if (planStatus == PlanStatus::EndNotWalkable && endExists) frameCell(endPos);
+
 	//4) highlights on top: a see-through tint plus an outline drawn inward, so what's underneath stays visible
 	auto drawHighlight = [&](int i, sf::Color color, sf::Uint8 tintAlpha, float thickness) {
 		if (i < 0 || i >= map.getCellCount()) return; //mouse outside the board
@@ -567,7 +583,7 @@ void Board::updatePitCells() {
 
 
 	for (int seed = 0; seed < cellCount; seed++) {
-		if (visited[seed] || !isLethal(cost[seed], parameters)) continue;
+		if (visited[seed] || !isLethal(cost[seed], costMapParameters)) continue;
 
 
 		//flood fill the lethal area that contains seed, summing its elevation and that of the walkable cells around it
@@ -586,7 +602,7 @@ void Board::updatePitCells() {
 				for (int dx = -1; dx <= 1; dx++) {
 					if ((dx == 0 && dy == 0) || !map.isInside(column + dx, row + dy)) continue;
 					int neighbour = map.getIndex(column + dx, row + dy);
-					if (isLethal(cost[neighbour], parameters)) {
+					if (isLethal(cost[neighbour], costMapParameters)) {
 						if (!visited[neighbour]) { visited[neighbour] = true; stack.push_back(neighbour); }
 					}
 					else if (dx == 0 || dy == 0) {

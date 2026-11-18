@@ -1,5 +1,6 @@
-# Every CostMapParameters field (core/CostMapParameters.h), with the same defaults. "/**" so both cost_map_node and
-# planner_node get them (the planner needs lethal_cost and cost_weight to agree with the cost map).
+# The traversability_estimation and costmap modules' parameters (core/traversability_estimation/TraversabilityParameters.h,
+# core/costmap/CostMapParameters.h), with the same defaults. "/**" so lethal_cost reaches both cost_map_node and
+# planner_node (the planner's lethal cost must agree with the cost map's); each node only declares its own modules' names.
 # Tune live:  ros2 param set /cost_map_node critical_slope 0.5
 /**:
   ros__parameters:
@@ -18,4 +19,3 @@
     inflation_radius: 0.2         # Go2 half-width + margin
     unknown_policy: lethal        # lethal | fixed_cost | free
     unknown_cost: 0.5
-    cost_weight: 1.0

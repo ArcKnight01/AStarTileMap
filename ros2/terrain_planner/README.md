@@ -33,7 +33,11 @@ ros2 launch terrain_planner planner.launch.py elevation_map:=<the mapper's topic
 
 ## Different from the plan
 
-- `core/` is untouched (plan §4 not done). The wrapper handles the map's position in the world itself (`MapPlacement`),
-  and moves a start that lies in a lethal inflation to the nearest walkable cell (`start_search_radius`).
-  Pruning and waypoints live here in `Waypoints.cpp` (plain C++) instead of in `core/`.
+- The wrapper handles the map's position in the world itself (`MapPlacement`). The start must be walkable: a robot
+  standing on a lethal or unknown cell gets no path (`StartNotWalkable`, logged, with a red marker on
+  `searched_cells`). The planner never moves the start (`start_search_radius` is gone).
+- The core is built from `../../core` with `add_subdirectory`, one library per module. `cost_map_node` uses
+  `traversability_estimation` + `terrain_costmap`; `planner_node` uses `path_planner` + `terrain_waypoints`. Each node
+  declares only its modules' parameters; `lethal_cost` is shared through `/**` in `config/cost_map.yaml`.
+  Pruning and waypoints are in `core/waypoints` (shared with the app).
 - No `map_frame` parameter: paths are published in the cost map's own frame.

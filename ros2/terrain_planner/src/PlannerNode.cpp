@@ -5,7 +5,12 @@
 //   in   goal_pose       geometry_msgs/PoseStamped      RViz's "2D Goal Pose"
 //   out  planned_path    nav_msgs/Path                  every cell of the path
 //   out  waypoints       nav_msgs/Path                  pruned, sampled poses with heading; stamp = planned arrival time
-//   out  searched_cells  visualization_msgs/MarkerArray the cells the algorithm evaluated (purple, like the app)
+//   out  searched_cells  visualization_msgs/MarkerArray the cells the algorithm evaluated (purple, like the app), and a
+//                                                       red cell on a start or goal the planner refused (not walkable)
+//
+// The start is the robot's own cell and must be walkable: the planner never moves it. If it is lethal or unknown the
+// plan fails with PlanStatus::StartNotWalkable (logged, empty paths, the red marker), and whatever owns the robot's
+// recovery has to deal with it.
 //
 // Paths are published in the cost map's frame. It re-plans when a goal or a new cost map arrives, at most replan_rate
 // times a second. The search is the core's findPath(), the same as the SFML app.
@@ -22,7 +27,6 @@
 #include <tf2_ros/buffer.hpp>
 #include <tf2_ros/transform_listener.hpp>
 #include <visualization_msgs/msg/marker_array.hpp>
-#include "CostMap.h"
 #include "PathPlanner.h"
 #include "terrain_planner/GridMapConversion.h"
 #include "terrain_planner/ParameterLoading.h"
@@ -44,7 +48,7 @@ static geometry_msgs::msg::Quaternion makeQuaternion(double yaw) {
 class PlannerNode : public rclcpp::Node {
 public:
 	explicit PlannerNode(const rclcpp::NodeOptions& options) : Node("planner_node", options) {
-		parameters = declareCostMapParameters(*this); //lethal_cost and cost_weight matter here
+		parameters = declarePlannerParameters(*this); //lethal_cost, cost_weight, allow_corner_cutting (core/path_planner)
 		std::string algorithmName = declare_parameter("algorithm", std::string("astar"));
 		if (!parsePathAlgorithm(algorithmName, algorithm)) {
 			RCLCPP_WARN(get_logger(), "algorithm \"%s\" is not astar / dijkstra / bfs / dfs; using astar", algorithmName.c_str());
@@ -52,7 +56,6 @@ public:
 		}
 		robotFrame = declare_parameter("robot_frame", std::string("base_link"));
 		goalTolerance = declare_parameter("goal_tolerance", 0.2);
-		startSearchRadius = declare_parameter("start_search_radius", 0.5);
 		publishSearchedCells = declare_parameter("publish_searched_cells", true);
 		waypointParameters.spacing = declare_parameter("waypoint_spacing", waypointParameters.spacing);
 		waypointParameters.nominalSpeed = declare_parameter("nominal_speed", waypointParameters.nominalSpeed);
@@ -60,7 +63,7 @@ public:
 		double replanRate = declare_parameter("replan_rate", 2.0);
 
 		parameterCallback = add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter>& changed) {
-			auto result = applyCostMapParameters(changed, parameters);
+			auto result = applyParameters(changed, parameters, applyPlannerParameter);
 			if (!result.successful) return result;
 			for (const rclcpp::Parameter& parameter : changed) {
 				const std::string& name = parameter.get_name();
@@ -72,7 +75,6 @@ public:
 				else if (name == "nominal_speed") waypointParameters.nominalSpeed = parameter.as_double();
 				else if (name == "cost_slowdown") waypointParameters.costSlowdown = parameter.as_double();
 				else if (name == "goal_tolerance") goalTolerance = parameter.as_double();
-				else if (name == "start_search_radius") startSearchRadius = parameter.as_double();
 			}
 			needsPlan = true;
 			return result;
@@ -121,29 +123,6 @@ private:
 		needsPlan = true;
 	}
 
-	//the walkable cell nearest to `cell` within startSearchRadius (the robot's own cell is often inside the inflation of
-	//something lethal next to it); -1 if there is none
-	int findWalkableCell(int cell) const {
-		const std::vector<float>& cost = map.getLayer("cost");
-		if (!isLethal(cost[cell], parameters)) return cell;
-		int radius = (int)std::ceil(startSearchRadius / map.getResolution());
-		int column0 = map.getColumn(cell), row0 = map.getRow(cell);
-		int best = -1;
-		double bestDistance = 1e18;
-		for (int row = row0 - radius; row <= row0 + radius; row++) {
-			for (int column = column0 - radius; column <= column0 + radius; column++) {
-				if (!map.isInside(column, row)) continue;
-				double distance = std::hypot(column - column0, row - row0);
-				if (distance > radius || distance >= bestDistance) continue;
-				if (!isLethal(cost[map.getIndex(column, row)], parameters)) {
-					best = map.getIndex(column, row);
-					bestDistance = distance;
-				}
-			}
-		}
-		return best;
-	}
-
 	void publishEmpty() {
 		nav_msgs::msg::Path empty;
 		empty.header.frame_id = placement.frameId;
@@ -190,23 +169,22 @@ private:
 			publishEmpty();
 			return;
 		}
-		int start = findWalkableCell(map.getIndex(startColumn, startRow));
+		int start = map.getIndex(startColumn, startRow);
 		int end = map.getIndex(endColumn, endRow);
-		if (start == -1) {
-			RCLCPP_WARN(get_logger(), "no walkable cell within %.2f m of the robot", startSearchRadius);
-			publishEmpty();
-			return;
-		}
-		if (isLethal(map.getLayer("cost")[end], parameters)) {
-			RCLCPP_WARN(get_logger(), "the goal is on a lethal cell");
-			publishEmpty();
-			return;
-		}
 
+		//the planner checks the start and goal itself (PlanStatus): a lethal or unknown start is refused, never moved
 		PathResult result = findPath(map, parameters, algorithm, start, end);
-		if (publishSearchedCells) publishSearched(result.searchedCells);
-		if (result.path.empty()) {
-			RCLCPP_WARN(get_logger(), "no path (searched %zu cells)", result.searchedCells.size());
+		int refusedCell = result.status == PlanStatus::StartNotWalkable ? start
+			: result.status == PlanStatus::EndNotWalkable ? end : -1;
+		publishMarkers(result.searchedCells, refusedCell);
+		if (result.status != PlanStatus::Found) {
+			if (refusedCell >= 0) {
+				RCLCPP_WARN(get_logger(), "%s (cost %.2f at (%.2f, %.2f))", getPlanStatusText(result.status).c_str(),
+					map.getLayer("cost")[refusedCell], refusedCell == start ? robotX : goalX, refusedCell == start ? robotY : goalY);
+			}
+			else {
+				RCLCPP_WARN(get_logger(), "%s (searched %zu cells)", getPlanStatusText(result.status).c_str(), result.searchedCells.size());
+			}
 			publishEmpty();
 			return;
 		}
@@ -242,37 +220,61 @@ private:
 		RCLCPP_DEBUG(get_logger(), "path: %zu cells, %zu waypoints, cost %.1f", result.path.size(), waypoints.size(), result.cost);
 	}
 
-	void publishSearched(const std::vector<int>& cells) {
-		visualization_msgs::msg::Marker marker;
-		marker.header.frame_id = placement.frameId;
-		marker.header.stamp = now();
-		marker.ns = "searched_cells";
-		marker.id = 0;
-		marker.type = visualization_msgs::msg::Marker::CUBE_LIST;
-		marker.action = visualization_msgs::msg::Marker::ADD;
-		marker.pose.orientation.w = 1.0;
-		marker.scale.x = marker.scale.y = map.getResolution();
-		marker.scale.z = 0.01;
-		marker.color.r = 0.6f;
-		marker.color.g = 0.2f;
-		marker.color.b = 0.8f;
-		marker.color.a = 0.4f;
-		for (int cell : cells) {
-			geometry_msgs::msg::Point point;
-			getWorldPosition(map, placement, map.getColumn(cell), map.getRow(cell), point.x, point.y);
-			marker.points.push_back(point);
-		}
+	//searched cells (purple CUBE_LIST, if publish_searched_cells) and the refused start / goal (red CUBE), or a DELETE for
+	//it when nothing was refused, so an old marker doesn't stay up
+	void publishMarkers(const std::vector<int>& searchedCells, int refusedCell) {
 		visualization_msgs::msg::MarkerArray markers;
-		markers.markers.push_back(marker);
+		if (publishSearchedCells) {
+			visualization_msgs::msg::Marker marker;
+			marker.header.frame_id = placement.frameId;
+			marker.header.stamp = now();
+			marker.ns = "searched_cells";
+			marker.id = 0;
+			marker.type = visualization_msgs::msg::Marker::CUBE_LIST;
+			marker.action = visualization_msgs::msg::Marker::ADD;
+			marker.pose.orientation.w = 1.0;
+			marker.scale.x = marker.scale.y = map.getResolution();
+			marker.scale.z = 0.01;
+			marker.color.r = 0.6f;
+			marker.color.g = 0.2f;
+			marker.color.b = 0.8f;
+			marker.color.a = 0.4f;
+			for (int cell : searchedCells) {
+				geometry_msgs::msg::Point point;
+				getWorldPosition(map, placement, map.getColumn(cell), map.getRow(cell), point.x, point.y);
+				marker.points.push_back(point);
+			}
+			markers.markers.push_back(marker);
+		}
+
+		visualization_msgs::msg::Marker refused;
+		refused.header.frame_id = placement.frameId;
+		refused.header.stamp = now();
+		refused.ns = "refused_endpoint";
+		refused.id = 0;
+		refused.type = visualization_msgs::msg::Marker::CUBE;
+		refused.action = refusedCell >= 0 ? visualization_msgs::msg::Marker::ADD : visualization_msgs::msg::Marker::DELETE;
+		if (refusedCell >= 0) {
+			getWorldPosition(map, placement, map.getColumn(refusedCell), map.getRow(refusedCell),
+				refused.pose.position.x, refused.pose.position.y);
+			refused.pose.position.z = 0.05;
+			refused.pose.orientation.w = 1.0;
+			refused.scale.x = refused.scale.y = map.getResolution();
+			refused.scale.z = 0.1;
+			refused.color.r = 0.9f;
+			refused.color.g = 0.1f;
+			refused.color.b = 0.1f;
+			refused.color.a = 0.9f;
+		}
+		markers.markers.push_back(refused);
 		searchedPublisher->publish(markers);
 	}
 
-	CostMapParameters parameters;
+	PlannerParameters parameters;
 	PathAlgorithm algorithm = PathAlgorithm::AStar;
 	WaypointParameters waypointParameters;
 	std::string robotFrame;
 	double goalTolerance = 0.2;
-	double startSearchRadius = 0.5;
 	bool publishSearchedCells = true;
 
 	GridMap map;

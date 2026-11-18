@@ -6,6 +6,7 @@
 // Include Needed for Text
 #include <SFML/Graphics/Text.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <iomanip>
 #include <memory>
@@ -568,7 +569,7 @@ int main(int argc, char* argv[])
 			writeGridMapMessage(yaml, GameBoard->map, GameBoard->map.getLayerNames());
 			break;
 		case 2:
-			writeOccupancyGridMessage(yaml, GameBoard->map, GameBoard->parameters);
+			writeOccupancyGridMessage(yaml, GameBoard->map, GameBoard->costMapParameters);
 			break;
 		case 3:
 			if (!path.empty()) writePathMessage(yaml, GameBoard->map, path);
@@ -1002,17 +1003,20 @@ int main(int argc, char* argv[])
 			info += "Place a start and an end:\nclick a cell, then pick\nStart or End\n";
 		}
 		else if (GameBoard->pathTiles.empty()) {
-			info += "No path!\n";
+			//(was: "No path!" for every reason) the planner says why: e.g. the start is not walkable (shown with a red frame)
+			std::string reason = getPlanStatusText(GameBoard->planStatus);
+			reason[0] = (char)std::toupper((unsigned char)reason[0]);
+			info += reason + "!\n";
 			info += "Searched: " + std::to_string(GameBoard->searchedTiles.size()) + " cells\n";
 		}
 		else {
 			//path length in metres: each straight step is one cell, each diagonal step sqrt(2) cells
-			double lengthCells = 0;
+			double lengthMetres = 0;
 			for (std::size_t i = 1; i < GameBoard->pathTiles.size(); i++) {
-				lengthCells += getHeuristic(GameBoard->map, GameBoard->pathTiles[i - 1], GameBoard->pathTiles[i]);
+				lengthMetres += getDistance(GameBoard->map, GameBoard->pathTiles[i - 1], GameBoard->pathTiles[i]);
 			}
 			info += "Path: " + std::to_string(GameBoard->pathTiles.size()) + " cells, "
-				+ toText(lengthCells * GameBoard->map.getResolution(), 1) + " m\n";
+				+ toText(lengthMetres, 1) + " m\n";
 			//info += "Path cost: " + toText(GameBoard->pathCost, 1) + "\n"; (cost and searched share a line now, so the
 			//info += "Searched: " + std::to_string(GameBoard->searchedTiles.size()) + " cells\n"; waypoints fit in three)
 			info += "Cost: " + toText(GameBoard->pathCost, 1) + ", searched: " + std::to_string(GameBoard->searchedTiles.size()) + "\n";

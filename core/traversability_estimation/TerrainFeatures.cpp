@@ -52,7 +52,7 @@ bool fitPlane(const std::vector<double>& xs, const std::vector<double>& ys, cons
 	return true;
 }
 
-void computeSlope(GridMap& map, const CostMapParameters& parameters) {
+void computeSlope(GridMap& map, const TraversabilityParameters& parameters) {
 	map.addLayer("slope", GridMap::getUnknownValue());
 	std::vector<float>& slope = map.getLayer("slope");
 	const std::vector<float>& elevation = map.getLayer("elevation");
@@ -70,7 +70,7 @@ void computeSlope(GridMap& map, const CostMapParameters& parameters) {
 	}
 }
 
-void computeRoughness(GridMap& map, const CostMapParameters& parameters) {
+void computeRoughness(GridMap& map, const TraversabilityParameters& parameters) {
 	map.addLayer("roughness", GridMap::getUnknownValue());
 	std::vector<float>& roughness = map.getLayer("roughness");
 	const std::vector<float>& elevation = map.getLayer("elevation");
@@ -93,7 +93,7 @@ void computeRoughness(GridMap& map, const CostMapParameters& parameters) {
 	}
 }
 
-void computeStepHeight(GridMap& map, const CostMapParameters& parameters) {
+void computeStepHeight(GridMap& map, const TraversabilityParameters& parameters) {
 	map.addLayer("step", GridMap::getUnknownValue());
 	std::vector<float>& step = map.getLayer("step");
 	const std::vector<float>& elevation = map.getLayer("elevation");
@@ -109,7 +109,7 @@ void computeStepHeight(GridMap& map, const CostMapParameters& parameters) {
 	}
 }
 
-void computeTerrainFeatures(GridMap& map, const CostMapParameters& parameters) {
+void computeTerrainFeatures(GridMap& map, const TraversabilityParameters& parameters) {
 	computeSlope(map, parameters);
 	computeRoughness(map, parameters);
 	computeStepHeight(map, parameters);

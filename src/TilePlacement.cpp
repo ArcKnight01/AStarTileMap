@@ -30,7 +30,7 @@ void Board::beginPlacement(int tile) {
 		return;
 	}
 	placementOptions.clear();
-	bool lethal = isLethal(map.getLayer("cost")[tile], parameters);
+	bool lethal = isLethal(map.getLayer("cost")[tile], costMapParameters);
 	bool isStart = startExists && tile == startPos;
 	bool isEnd = endExists && tile == endPos;
 	//OLD: Start / End only while they didn't exist yet, so on a map that has both, only their own cells could be selected

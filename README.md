@@ -66,8 +66,10 @@ cmake --build build && ctest --test-dir build --output-on-failure
   - A* and Dijkstra's: the cheapest path;
   - BFS: the fewest steps;
   - DFS: a valid path;
-  - none of them ever enters a lethal cell.
+  - none of them ever enters a lethal cell or cuts a lethal corner.
 - **`costWeight`:** A* crosses a costly strip when cost doesn't matter and detours around it when it does.
+- **The planner's rules:** start / end status (not walkable, off the map), step cost, octile distance, a consistent
+  heuristic, and corner cutting on and off (for A* and for pruned lines).
 - **The example maps:** each has a path, flat costs 0 everywhere, and hybrid has no route that avoids rugged terrain.
 
 ### Regenerating the example maps
@@ -219,18 +221,29 @@ Editing the map (painting terrain or costs) comes later. For now you place only 
 ## The pipeline (`core/`)
 
 ```
-core/
-  GridMap.h/.cpp            size, resolution, centred world coordinates, named float layers (NaN = unknown)
-  GridMapFile.h/.cpp        save / load maps as grid_map_msgs/GridMap YAML (+ <name>.endpoints.yaml)
-  RosExport.h/.cpp          EXPORT's ROS 2 messages: OccupancyGrid, Path, PoseStamped (and GridMap via GridMapFile)
-  Waypoints.h/.cpp          path -> waypoints: prunePath (thesis Algorithm 3 + cost rule), makeWaypoints (spacing, yaw, time)
-  CostMapParameters.h       every threshold, weight and radius in one struct (→ a ROS parameter file later)
-  TerrainGenerator.h/.cpp   building blocks for test terrain: flat map, dunes, hills, noise, blocks
-  TerrainFeatures.h/.cpp    computeSlope, computeRoughness, computeStepHeight
-  Traversability.h/.cpp     computeTraversability
-  CostMap.h/.cpp            buildCostMap, inflateCostMap, runCostMapPipeline
-  NavGraph.h                walkable cells and their walkable neighbours (from the iD Tech template, via main)
-  PathPlanner.h/.cpp        A* (pathfindingAstar), Dijkstra's, BFS, DFS on the cost layer
+core/                       one folder and one library per module (core/CMakeLists.txt); each module has its own
+                            parameter struct and reads only the layer it needs, so any stage can be replaced
+  grid/                     (terrain_grid)
+    GridMap.h/.cpp            size, resolution, centred world coordinates, named float layers (NaN = unknown)
+    CostValues.h              isLethalCost: the one lethal rule every module shares
+    GridMapFile.h/.cpp        save / load maps as grid_map_msgs/GridMap YAML (+ <name>.endpoints.yaml)
+    TerrainGenerator.h/.cpp   building blocks for test terrain: flat map, dunes, hills, noise, blocks
+  traversability_estimation/  (traversability_estimation) elevation -> traversability, method 1 below
+    TraversabilityParameters.h  feature windows, critical values, weights
+    TerrainFeatures.h/.cpp    computeSlope, computeRoughness, computeStepHeight
+    Traversability.h/.cpp     computeTraversability
+  costmap/                  (terrain_costmap) traversability -> cost
+    CostMapParameters.h       threshold, lethal cost, inflation radius, unknown policy
+    CostMap.h/.cpp            buildCostMap, inflateCostMap
+  pipeline/                 (terrain_pipeline) the only module that knows both of the above
+    TerrainPipeline.h/.cpp    runCostMapPipeline: features -> traversability -> cost -> inflation
+  path_planner/             (path_planner) cost layer -> path of cells
+    PlannerParameters.h       lethal cost, cost weight, corner cutting
+    PathPlanner.h/.cpp        A* (pathfindingAstar), Dijkstra's, BFS, DFS; PlanStatus says why there is no path
+  waypoints/                (terrain_waypoints) path -> waypoints
+    Waypoints.h/.cpp          prunePath (thesis Algorithm 3 + cost rule), makeWaypoints (spacing, yaw, time)
+  export/                   (terrain_export)
+    RosExport.h/.cpp          EXPORT's ROS 2 messages: OccupancyGrid, Path, PoseStamped (and GridMap via GridMapFile)
 tools/generate_maps.cpp     builds the example maps
 tools/make_control_sprites.py  draws assets/Textures/controls/*.png (keys, arrow keys, mouse buttons)
 src/                        the SFML app (menu, Board = map view, Button, TextBox, Dropdown)
@@ -259,16 +272,41 @@ src/                        the SFML app (menu, Board = map view, Button, TextBo
    - Unknown cells follow `UnknownPolicy` (lethal by default).
    - **Inflation:** every cell within `inflationRadius` (0.2 m: the Go2's half-width plus a margin) of a lethal cell becomes
      lethal.
-4. **Planning** (`PathPlanner`), from **Rajput's Algorithm 2 / eq. 3.8**, ground nodes:
-   - `g(n) = g(c) + h(c, n) + costWeight · cost(n)`;
-   - `h` is the Euclidean distance in cells (eq. 3.1);
-   - lethal cells are left out of the NavGraph. Since every cost is ≥ 0, h never overestimates, so A* stays optimal.
-   - Dijkstra's, BFS and DFS use the same graph. BFS and DFS ignore cost apart from lethal, which shows why they are wrong here.
+4. **Planning** (`path_planner`). It reads only the `cost` layer, so the cost map can come from anywhere.
+   - **Step cost** (metres): `d(n, m) · (1 + costWeight · (cost(n) + cost(m)) / 2)`, the exact integral of
+     `1 + costWeight · cost` along the step. On cost-0 ground it is the path's length. (It replaces Rajput's eq. 3.8,
+     `h(c, n) + costWeight · cost(n)`, which charged a cell's cost once however far the step went, so diagonals were
+     cheaper per metre over costly ground.)
+   - **Heuristic:** `(1 + costWeight · c_min) · octile(n, goal)`, where `c_min` is the cheapest walkable cost on the map.
+     Octile distance is the shortest 8-connected distance on open ground, so h never overestimates and is consistent.
+   - **OPEN** is a binary heap on f (ties: lower h), with lazy deletion: a cell is pushed again when its g improves, and
+     stale entries are skipped when popped. **CLOSED** is a flag per cell; with a consistent h, a closed cell is never
+     reopened.
+   - **Neighbours:** the 8 cells around, if walkable. With `allowCornerCutting` off (the default), a diagonal step also
+     needs both side cells walkable.
+   - **Start and goal** must be walkable. The planner never moves them: a lethal or unknown start gives
+     `PlanStatus::StartNotWalkable` (the app frames the cell in red and says so in the panel; the ROS node logs it and
+     shows a red marker).
+   - Dijkstra's is the same search with h = 0. BFS and DFS ignore cost apart from lethal, which shows why they are wrong here.
 
 The grid map uses **grid_map**'s layer approach (Fankhauser & Hutter, "A Universal Grid Map Library", 2016). The elevation map
 it stands in for is Fankhauser et al.'s robot-centric elevation mapping (2014, 2018).
 
-### Parameters (`core/CostMapParameters.h`): starting values to tune
+### Traversability: three methods (one is used here)
+
+All three turn an elevation map into a traversability `τ` (high = easy). The cost map (step 3) reads only `τ`, so any of
+them can feed it; the choice for the robot is still open.
+
+| | Method | Source | How `τ` is found |
+|---|---|---|---|
+| **1 (used in this repo)** | **Geometric features, weighted** | Wermelinger, Fankhauser, Diethelm, Krüsi, Siegwart & Hutter, "Navigation Planning for Legged Robots in Challenging Terrain", IROS 2016; ETH's [`traversability_estimation`](https://github.com/leggedrobotics/traversability_estimation) package | Hand-tuned: slope, step height and roughness are each scored `1 − value / critical` (0 at or above critical), then averaged with weights (1/3 each in ETH's `robot_filter_parameter.yaml`: critical slope 1.0 rad, step 0.12 m, roughness 0.05 m). No training. |
+| 2 | **Learned from simulation (CNN)** | Chavez-Garcia, Guzzi, Gambardella & Giusti, "Learning Ground Traversability from Simulations", RA-L 3(3), 2018 ([arXiv:1709.05368](https://arxiv.org/abs/1709.05368)); the method used on the M4 | A CNN classifies heightmap patches as traversable or not for one robot model, trained on procedurally generated terrain in simulation. The result depends on the direction of travel. |
+| 3 | **Learned, on the GPU (Elevation Mapping CuPy)** | Miki, Wellhausen, Grandia, Jenelten, Homberger & Hutter, "Elevation Mapping for Locomotion and Navigation using GPU", IROS 2022 ([arXiv:2204.12876](https://arxiv.org/abs/2204.12876)); code: [`elevation_mapping_cupy`](https://github.com/leggedrobotics/elevation_mapping_cupy). Its network is from Wellhausen & Hutter, "Rough Terrain Navigation for Legged Robots using Reachability Planning and Template Learning", IROS 2021 | A small CNN (PyTorch) runs on the elevation map at the map's update rate and writes a traversability layer. Built into the mapper, so the planner would get `τ` with the map. |
+
+This repo computes method 1 in the `traversability` module (`core/traversability/`). To use method 2 or 3, give the
+cost map a map that already has a `traversability` layer and skip that module (`buildCostMap`, then `inflateCostMap`).
+
+### Parameters (one struct per module): starting values to tune
 | Parameter | Value | Note |
 |---|---|---|
 | `slopeRadius`, `roughnessRadius` | 0.15 m | at least one cell; ETH uses 0.04–0.05 m on finer maps |
@@ -278,7 +316,8 @@ it stands in for is Fankhauser et al.'s robot-centric elevation mapping (2014, 2
 | weights | 1/3 each | ETH default |
 | `traversabilityThreshold`, `lethalCost` | 0.5, 60 | Rajput |
 | `inflationRadius` | 0.2 m | Go2 half-width (~0.16 m) plus a margin |
-| `costWeight` | 1.0 | how strongly A* avoids costly ground (Rajput uses 1) |
+| `costWeight` (`PlannerParameters`) | 1.0 | how strongly A* avoids costly ground: a cost-0.5 cell is 1.5× as expensive per metre |
+| `allowCornerCutting` (`PlannerParameters`) | false | a diagonal step needs both side cells walkable |
 
 ---
 
@@ -287,9 +326,9 @@ it stands in for is Fankhauser et al.'s robot-centric elevation mapping (2014, 2
 | To add | Do this |
 |---|---|
 | **A map** | Write a builder in `tools/generate_maps.cpp` from the `TerrainGenerator` pieces (or set the `cost` layer directly), save it with `saveGridMap`, and run `./build/generate_maps`. |
-| **A terrain piece** | A function in `core/TerrainGenerator` that adds to the `elevation` layer |
-| **A feature** | A `compute…()` in `core/TerrainFeatures` that writes a layer, then use it in `computeTraversability()` with a weight and critical value in `CostMapParameters` |
-| **An algorithm** | Add it to `enum class PathAlgorithm` and `getPathAlgorithmNames()` in `core/PathPlanner.h`, write a `pathfinding…()` in `PathPlanner.cpp`, and add a case to `findPath()`. The menu and side panel dropdowns pick it up automatically. |
+| **A terrain piece** | A function in `core/grid/TerrainGenerator` that adds to the `elevation` layer |
+| **A feature** | A `compute…()` in `core/traversability_estimation/TerrainFeatures` that writes a layer, then use it in `computeTraversability()` with a weight and critical value in `TraversabilityParameters` |
+| **An algorithm** | Add it to `enum class PathAlgorithm` and `getPathAlgorithmNames()` in `core/path_planner/PathPlanner.h`, write a `pathfinding…()` in `PathPlanner.cpp`, and add a case to `findPath()`. The menu and side panel dropdowns pick it up automatically. |
 | **A view** | Add it to `enum class MapView` and `getMapViewNames()` in `src/Tile.h`, and a case in `Board::getViewLayer()`, `Board::getViewRange()` and the legend's labels in `Board::drawLegend()`. The view dropdown picks it up automatically. |
 
 ### Not on this branch

@@ -4,7 +4,7 @@
 //   out  cost_map       grid_map_msgs/GridMap   elevation, slope, roughness, step, traversability, cost
 //   out  cost_map_grid  nav_msgs/OccupancyGrid  the cost layer for RViz
 //
-// Each map runs through the same runCostMapPipeline() the SFML app uses. The subscription keeps only the newest map, so
+// Each map runs through the same runCostMapPipeline() the SFML app uses (traversability_estimation, then costmap). The subscription keeps only the newest map, so
 // if maps arrive faster than the pipeline runs, the old ones are dropped. The parameters can be changed while it runs
 // (ros2 param set /cost_map_node critical_slope 0.5); the next map uses them.
 #include <chrono>
@@ -13,7 +13,7 @@
 #include <nav_msgs/msg/occupancy_grid.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
-#include "CostMap.h"
+#include "TerrainPipeline.h"
 #include "terrain_planner/GridMapConversion.h"
 #include "terrain_planner/ParameterLoading.h"
 
@@ -22,10 +22,13 @@ namespace terrain_planner {
 class CostMapNode : public rclcpp::Node {
 public:
 	explicit CostMapNode(const rclcpp::NodeOptions& options) : Node("cost_map_node", options) {
+		traversabilityParameters = declareTraversabilityParameters(*this);
 		parameters = declareCostMapParameters(*this);
 		elevationLayer = declare_parameter("elevation_layer", std::string("elevation"));
 		parameterCallback = add_on_set_parameters_callback([this](const std::vector<rclcpp::Parameter>& changed) {
-			return applyCostMapParameters(changed, parameters);
+			auto result = applyParameters(changed, traversabilityParameters, applyTraversabilityParameter);
+			if (!result.successful) return result;
+			return applyParameters(changed, parameters, applyCostMapParameter);
 		});
 
 		costMapPublisher = create_publisher<grid_map_msgs::msg::GridMap>("cost_map", rclcpp::QoS(1).transient_local());
@@ -54,7 +57,7 @@ private:
 		}
 
 		auto started = std::chrono::steady_clock::now();
-		runCostMapPipeline(map, parameters);
+		runCostMapPipeline(map, traversabilityParameters, parameters);
 		double milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
 		RCLCPP_DEBUG(get_logger(), "%d x %d cells in %.1f ms", map.getColumns(), map.getRows(), milliseconds);
 
@@ -62,7 +65,8 @@ private:
 		gridPublisher->publish(toOccupancyGrid(map, placement, parameters));
 	}
 
-	CostMapParameters parameters;
+	TraversabilityParameters traversabilityParameters; //core/traversability_estimation
+	CostMapParameters parameters;                      //core/costmap
 	std::string elevationLayer;
 	OnSetParametersCallbackHandle::SharedPtr parameterCallback;
 	rclcpp::Publisher<grid_map_msgs::msg::GridMap>::SharedPtr costMapPublisher;

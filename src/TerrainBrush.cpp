@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include "CostMap.h"
+#include "TerrainPipeline.h"
 
 // Editing the "elevation" layer with a tapered Gaussian brush (adds / digs, or flattens at height 0) (the "Set terrain" left-click mode), then rebuilding the cost map
 // around the edit. See TerrainBrush.h for the choices offered in the side panel.
@@ -71,15 +72,15 @@ void Board::updateCostMap() {
 
 
 	GridMap rebuilt = map;
-	runCostMapPipeline(rebuilt, parameters);
+	runCostMapPipeline(rebuilt, traversabilityParameters, costMapParameters);
 
 
 	//a feature looks max(1, round(radius / resolution)) cells around a cell (TerrainFeatures.cpp); inflation then
 	//spreads a lethal cell round(inflationRadius / resolution) cells further (CostMap.cpp)
 	double resolution    = map.getResolution();
-	double featureRadius = std::max({ parameters.slopeRadius, parameters.roughnessRadius, parameters.stepRadius });
+	double featureRadius = std::max({ traversabilityParameters.slopeRadius, traversabilityParameters.roughnessRadius, traversabilityParameters.stepRadius });
 	int featureReach     = std::max(1, (int)std::round(featureRadius / resolution));
-	int inflationReach   = (int)std::round(parameters.inflationRadius / resolution);
+	int inflationReach   = (int)std::round(costMapParameters.inflationRadius / resolution);
 	int reach            = featureReach + inflationReach;
 
 

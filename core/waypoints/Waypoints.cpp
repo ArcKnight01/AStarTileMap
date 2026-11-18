@@ -4,10 +4,11 @@
 #include <cstdlib>
 #include <iomanip>
 #include <sstream>
-#include "CostMap.h"
+#include "CostValues.h"
 #include "PathPlanner.h"
 
-std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell, std::vector<bool>* onlyCornerTouched) {
+std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell, std::vector<bool>* onlyCornerTouched,
+	std::vector<double>* lengthFractions) {
 
 
 	// pseudo-code (Amanatides & Woo 1987, from cell centre to cell centre, in cells):
@@ -15,6 +16,7 @@ std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell,
 	// repeat until the last cell: step in x if the next x boundary comes first, in y if the next y one does,
 	//                             both (adding the two side cells first) if they come at the same t (a grid corner)
 	// compare ( 2 k_x + 1 ) |dy|  with  ( 2 k_y + 1 ) |dx|  in integers, so a corner is found exactly
+	// share of the line in a cell = t where the line leaves it - t where it enters it (0 for a corner's side cells)
 
 
 	int column  = map.getColumn(fromCell), row = map.getRow(fromCell);
@@ -24,6 +26,7 @@ std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell,
 	int crossedX = 0, crossedY = 0; //boundaries crossed so far in x and in y
 	std::vector<int> cells = { fromCell };
 	std::vector<bool> cornerFlags = { false };
+	std::vector<double> entryT = { 0.0 }; //t where the line enters each cell
 
 
 	while (crossedX < lengthX || crossedY < lengthY) {
@@ -32,51 +35,70 @@ std::vector<int> getCellsOnSegment(const GridMap& map, int fromCell, int toCell,
 		long long nextY = (long long)(2 * crossedY + 1) * lengthX;
 		bool stepInX = crossedY >= lengthY || (crossedX < lengthX && nextX < nextY);
 		bool stepInY = crossedX >= lengthX || (crossedY < lengthY && nextY < nextX);
+		double t = stepInX ? (2.0 * crossedX + 1) / (2.0 * lengthX) : (2.0 * crossedY + 1) / (2.0 * lengthY);
 		if (!stepInX && !stepInY) {
 			//through a grid corner: the line touches both side cells, then the diagonal one
-			if (map.isInside(column + stepX, row)) { cells.push_back(map.getIndex(column + stepX, row)); cornerFlags.push_back(true); }
-			if (map.isInside(column, row + stepY)) { cells.push_back(map.getIndex(column, row + stepY)); cornerFlags.push_back(true); }
+			t = (2.0 * crossedX + 1) / (2.0 * lengthX);
+			if (map.isInside(column + stepX, row)) { cells.push_back(map.getIndex(column + stepX, row)); cornerFlags.push_back(true); entryT.push_back(t); }
+			if (map.isInside(column, row + stepY)) { cells.push_back(map.getIndex(column, row + stepY)); cornerFlags.push_back(true); entryT.push_back(t); }
 			stepInX = stepInY = true;
 		}
 		if (stepInX) { column += stepX; crossedX++; }
 		if (stepInY) { row += stepY; crossedY++; }
 		cells.push_back(map.getIndex(column, row));
 		cornerFlags.push_back(false);
+		entryT.push_back(t);
 	}
 
 
 	if (onlyCornerTouched) *onlyCornerTouched = cornerFlags;
+	if (lengthFractions) {
+		lengthFractions->assign(cells.size(), 0.0);
+		for (std::size_t i = 0; i < cells.size(); i++) {
+			if (cornerFlags[i]) continue;
+			double exitT = 1.0;
+			for (std::size_t j = i + 1; j < cells.size(); j++) {
+				if (!cornerFlags[j]) { exitT = entryT[j]; break; }
+			}
+			(*lengthFractions)[i] = exitT - entryT[i];
+		}
+	}
 	return cells;
 }
 
-double computeSegmentCost(const GridMap& map, const CostMapParameters& parameters, int fromCell, int toCell) {
+double computeSegmentCost(const GridMap& map, const PlannerParameters& parameters, int fromCell, int toCell) {
 
 
-	// pseudo-code (eq. 3.8 terms along a straight line):
-	// cost = h( from, to ) + costWeight * sum over the cells passed through of cost( cell )  (infinity if one is lethal / unknown)
-	// a cell only touched at a grid corner is skipped: the line spends no distance in it, and A* itself steps diagonally
-	// past lethal corners (buildNavGraph allows it), so a line through such a corner is no riskier than the path.
-	// (Blocking on lethal corner cells made pruning keep every cell of A*'s diagonal runs beside walls. If A* stops
-	//  cutting corners, these cells never come up on a pruned line.)
+	// pseudo-code (the planner's step cost, integrated along a straight line):
+	// cost = length * sum over the cells passed through of share( cell ) * ( 1 + costWeight * cost( cell ) )
+	//        infinity if a cell passed through is lethal / unknown
+	// a cell only touched at a grid corner has share 0; it blocks only when corner cutting is off, the same rule A*'s
+	// diagonal steps follow (getNeighbours), so a pruned line never squeezes past a corner A* could not.
+	// for two neighbours this is exactly getStepCost: half the step in each cell.
 
 
 	const std::vector<float>& cost = map.getLayer("cost");
-	double total = getHeuristic(map, fromCell, toCell);
 	std::vector<bool> onlyCornerTouched;
-	std::vector<int> cells = getCellsOnSegment(map, fromCell, toCell, &onlyCornerTouched);
+	std::vector<double> shares;
+	std::vector<int> cells = getCellsOnSegment(map, fromCell, toCell, &onlyCornerTouched, &shares);
+	double weighted = 0;
 
 
 	for (std::size_t i = 0; i < cells.size(); i++) {
-		if (onlyCornerTouched[i]) continue;
-		if (isLethal(cost[cells[i]], parameters)) return std::numeric_limits<double>::infinity(); //NaN counts as lethal
-		if (i > 0) total += parameters.costWeight * cost[cells[i]];
+		bool lethal = isLethalCost(cost[cells[i]], parameters.lethalCost); //NaN counts as lethal
+		if (onlyCornerTouched[i]) {
+			if (lethal && !parameters.allowCornerCutting) return std::numeric_limits<double>::infinity();
+			continue;
+		}
+		if (lethal) return std::numeric_limits<double>::infinity();
+		weighted += shares[i] * (1.0 + parameters.costWeight * cost[cells[i]]);
 	}
 
 
-	return total;
+	return getDistance(map, fromCell, toCell) * weighted;
 }
 
-std::vector<int> prunePath(const GridMap& map, const CostMapParameters& parameters, const std::vector<int>& path) {
+std::vector<int> prunePath(const GridMap& map, const PlannerParameters& parameters, const std::vector<int>& path) {
 
 
 	// pseudo-code (thesis Algorithm 3, walking forward):

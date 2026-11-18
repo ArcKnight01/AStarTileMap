@@ -1,10 +1,9 @@
 #include "CostMap.h"
 #include <cmath>
-#include "TerrainFeatures.h"
-#include "Traversability.h"
+#include "CostValues.h"
 
 bool isLethal(float cost, const CostMapParameters& parameters) {
-	return !(cost < parameters.lethalCost); //NaN counts as lethal too
+	return isLethalCost(cost, parameters.lethalCost); //NaN counts as lethal too
 }
 
 void buildCostMap(GridMap& map, const CostMapParameters& parameters) {
@@ -49,11 +48,4 @@ void inflateCostMap(GridMap& map, const CostMapParameters& parameters) {
 		}
 	}
 	cost = inflated;
-}
-
-void runCostMapPipeline(GridMap& map, const CostMapParameters& parameters) {
-	computeTerrainFeatures(map, parameters);
-	computeTraversability(map, parameters);
-	buildCostMap(map, parameters);
-	inflateCostMap(map, parameters);
 }

@@ -1,9 +1,9 @@
 #pragma once
-#include "CostMapParameters.h"
+#include "TraversabilityParameters.h"
 #include "GridMap.h"
 
 // Traversability features from the "elevation" layer, in the style of Fankhauser's grid_map filter chain.
-// Each looks at a circular window around the cell (radius in metres, from CostMapParameters) and writes one layer.
+// Each looks at a circular window around the cell (radius in metres, from TraversabilityParameters) and writes one layer.
 // A cell whose own elevation is unknown gets an unknown (NaN) feature.
 
 //"slope" (radians): angle between vertical and the normal of the plane z = a*x + b*y + c fitted to the window
@@ -13,7 +13,7 @@
  * @param map         Map with an "elevation" layer (metres).
  * @param parameters  slopeRadius (metres).
  */
-void computeSlope(GridMap& map, const CostMapParameters& parameters);
+void computeSlope(GridMap& map, const TraversabilityParameters& parameters);
 //"roughness" (metres): standard deviation of the heights from that fitted plane
 /**
  * Write the "roughness" layer (metres) of the map.
@@ -21,7 +21,7 @@ void computeSlope(GridMap& map, const CostMapParameters& parameters);
  * @param map         Map with an "elevation" layer (metres).
  * @param parameters  roughnessRadius (metres).
  */
-void computeRoughness(GridMap& map, const CostMapParameters& parameters);
+void computeRoughness(GridMap& map, const TraversabilityParameters& parameters);
 //"step" (metres): highest minus lowest elevation in the window
 /**
  * Write the "step" layer (metres) of the map.
@@ -29,14 +29,14 @@ void computeRoughness(GridMap& map, const CostMapParameters& parameters);
  * @param map         Map with an "elevation" layer (metres).
  * @param parameters  stepRadius (metres).
  */
-void computeStepHeight(GridMap& map, const CostMapParameters& parameters);
+void computeStepHeight(GridMap& map, const TraversabilityParameters& parameters);
 /**
  * All three: write the "slope", "roughness" and "step" layers.
  *
  * @param map         Map with an "elevation" layer (metres).
  * @param parameters  The three window radii (metres).
  */
-void computeTerrainFeatures(GridMap& map, const CostMapParameters& parameters);
+void computeTerrainFeatures(GridMap& map, const TraversabilityParameters& parameters);
 
 /**
  * Least-squares plane z = a*x + b*y + c through the points (needs 3 or more points not all on one line).

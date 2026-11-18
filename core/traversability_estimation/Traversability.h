@@ -1,5 +1,5 @@
 #pragma once
-#include "CostMapParameters.h"
+#include "TraversabilityParameters.h"
 #include "GridMap.h"
 
 // "traversability" (0 = not traversable, 1 = ideal) from the "slope", "roughness" and "step" layers, following
@@ -15,7 +15,7 @@
  * @param map         Map with "slope", "roughness" and "step" layers.
  * @param parameters  Critical values, weights and zeroIfAnyCritical.
  */
-void computeTraversability(GridMap& map, const CostMapParameters& parameters);
+void computeTraversability(GridMap& map, const TraversabilityParameters& parameters);
 
 /**
  * One feature's score: 1 - value / critical below the critical value, 0 at or above it.
