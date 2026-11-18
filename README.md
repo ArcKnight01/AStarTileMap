@@ -239,7 +239,11 @@ core/                       one folder and one library per module (core/CMakeLis
     TerrainPipeline.h/.cpp    runCostMapPipeline: features -> traversability -> cost -> inflation
   path_planner/             (path_planner) cost layer -> path of cells
     PlannerParameters.h       lethal cost, cost weight, corner cutting
-    PathPlanner.h/.cpp        A* (pathfindingAstar), Dijkstra's, BFS, DFS; PlanStatus says why there is no path
+    PathPlanner.h/.cpp        the public API (findPath, PlanStatus, step cost, heuristic) and what every algorithm shares
+    PlannerInternal.h         helpers for the algorithm files: checkEndpoints, retracePath, searchBestFirst
+    AStar.cpp                 A* (pathfindingAstar) and the best-first search it shares with Dijkstra's
+    Dijkstra.cpp              Dijkstra's: the same search with h = 0
+    BFS.cpp, DFS.cpp          breadth-first and depth-first search
   waypoints/                (terrain_waypoints) path -> waypoints
     Waypoints.h/.cpp          prunePath (thesis Algorithm 3 + cost rule), makeWaypoints (spacing, yaw, time)
   export/                   (terrain_export)
@@ -328,7 +332,7 @@ cost map a map that already has a `traversability` layer and skip that module (`
 | **A map** | Write a builder in `tools/generate_maps.cpp` from the `TerrainGenerator` pieces (or set the `cost` layer directly), save it with `saveGridMap`, and run `./build/generate_maps`. |
 | **A terrain piece** | A function in `core/grid/TerrainGenerator` that adds to the `elevation` layer |
 | **A feature** | A `compute…()` in `core/traversability_estimation/TerrainFeatures` that writes a layer, then use it in `computeTraversability()` with a weight and critical value in `TraversabilityParameters` |
-| **An algorithm** | Add it to `enum class PathAlgorithm` and `getPathAlgorithmNames()` in `core/path_planner/PathPlanner.h`, write a `pathfinding…()` in `PathPlanner.cpp`, and add a case to `findPath()`. The menu and side panel dropdowns pick it up automatically. |
+| **An algorithm** | Add it to `enum class PathAlgorithm` and `getPathAlgorithmNames()` in `core/path_planner/PathPlanner.h`, write its `pathfinding…()` in a new file in `core/path_planner/` (helpers in `PlannerInternal.h`), add the file to `core/CMakeLists.txt`, and add a case to `findPath()`. The menu and side panel dropdowns pick it up automatically. |
 | **A view** | Add it to `enum class MapView` and `getMapViewNames()` in `src/Tile.h`, and a case in `Board::getViewLayer()`, `Board::getViewRange()` and the legend's labels in `Board::drawLegend()`. The view dropdown picks it up automatically. |
 
 ### Not on this branch

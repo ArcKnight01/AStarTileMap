@@ -18,8 +18,9 @@
 //                never has to reopen a closed cell. Costs must be >= 0 (the cost map writes 0 .. 0.5).
 
 // The algorithms the menu's dropdown (and the PLAYING side panel's dropdown) can choose from.
-// To add one: add it here and to getPathAlgorithmNames() (same order), write a pathfinding...() function in
-// PathPlanner.cpp, and call it from findPath().
+// To add one: add it here and to getPathAlgorithmNames() (same order), write its pathfinding...() function in a
+// file of its own (like AStar.cpp, Dijkstra.cpp, BFS.cpp, DFS.cpp; shared helpers are in PlannerInternal.h), add the
+// file to core/CMakeLists.txt, and call it from findPath() in PathPlanner.cpp.
 enum class PathAlgorithm {
 	AStar,
 	Dijkstra,

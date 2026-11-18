@@ -38,7 +38,11 @@ target_include_directories(terrain_pipeline PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/p
 target_link_libraries(terrain_pipeline PUBLIC traversability_estimation terrain_costmap)
 
 add_library(path_planner STATIC
-  path_planner/PathPlanner.cpp)
+  path_planner/PathPlanner.cpp
+  path_planner/AStar.cpp
+  path_planner/Dijkstra.cpp
+  path_planner/BFS.cpp
+  path_planner/DFS.cpp)
 target_include_directories(path_planner PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/path_planner)
 target_link_libraries(path_planner PUBLIC terrain_grid)
 
