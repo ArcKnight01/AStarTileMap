@@ -1,0 +1,311 @@
+#pragma once
+#include <SFML/Graphics.hpp>
+// Include Needed for Animations
+#include <SFML/Graphics/Rect.hpp>
+// Include Needed for Text
+#include <SFML/Graphics/Text.hpp>
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+#include <string>
+#include "ColorMap.h"
+#include "Configuration.hpp"
+#include "GridMap.hpp"
+#include "MapView.h"
+#include "PathPlanner.hpp"
+#include "PlacementOption.h"
+#include "UserInterfaceConfiguration.h"
+#include "Waypoints.hpp"
+using namespace sf;
+using namespace std;
+
+// refactor_pathplanning branch: the Board is the SFML view and editor of a core GridMap (src/Core/ has no SFML).
+// It loads and saves maps/<name>.gridmap, draws one layer, lets you place the start and goal, and asks the core to plan
+// on the traversability layer. (The tile-based Board, NavGraph and planners of the main branch are replaced by src/Core/.)
+//
+// The GridMap arrives with three layers (names from config/path_planner.yaml): elevation, traversability and variance.
+// Traversability is not estimated here any more: the planner reads the traversability layer as it is
+// (NaN unknown, 0 lethal, 0 < T <= 1 traversable).
+
+class Board {
+public:
+	path_planner::GridMap map;    //the three layers (elevation, traversability, variance); the planners read it directly
+	//(was: TraversabilityParameters, CostMapParameters and PlannerParameters, one per core module)
+	path_planner::Configuration configuration;           //the core's sections of config/path_planner.yaml (set by applyConfiguration())
+	UserInterfaceConfiguration userInterfaceConfiguration; //the app's section: the menu's defaults (set by applyConfiguration())
+	std::unique_ptr<path_planner::PathPlanner> planner;  //both planners, built from the configuration; keeps its workspace
+	//std::optional<path_planner::Grid> grid; (was the planner's copy of the traversability layer; GridMap and Grid are merged)
+
+	float boardH, boardW; //board width and height in pixels
+	float tileH, tileW;   //cell width and height in pixels (board size / map size)
+	sf::Vector2f origin;  //top-left corner of the board in the window (the margin around the map)
+
+	//name of board
+	string boardname;
+	bool mapIsNew = false; //true when importBoard() found no saved map and started a new flat one
+	//true after an edit (terrain painted, start / goal placed, moved or cleared) until the map is saved or loaded again;
+	//leaving the map then asks whether to save, and the panel shows "*" after the map's name
+	bool hasUnsavedChanges = false;
+
+	int leftMousePos = -1; //cell under the mouse (-1 = outside the board)
+
+	bool startExists = false;
+	bool goalExists = false;
+	int startPos = -1;
+	int goalPos = -1;
+
+	MapView view = MapView::Terrain;
+	ColorMap colorMap = ColorMap::RedYellowGreen; //the data views' colour scale
+
+	// --- path display ---
+	// pathTiles: the path (start -> goal), drawn blue. closedTiles: CLOSED, every cell the search expanded, drawn purple
+	// (was searchedTiles). openTiles: OPEN when the search stopped, the frontier it had found but not expanded, drawn orange.
+	std::vector<int> pathTiles;
+	std::vector<int> closedTiles;
+	std::vector<int> openTiles;
+	bool showSearched = true; //false: closedTiles are still found and counted, but not lit purple (the panel's toggle / S)
+	bool showOpen = true;     //false: openTiles are not lit orange (the panel's toggle / O)
+	// --- the path (src/Core/Waypoints: path_planner::buildPath), recomputed with the plan ---
+	// path.waypoints: the Waypoint poses (position, orientation), one per cell left after pruneCollinearCells, each
+	// facing the next; its length is path_planner::computePathLength( path ). With showWaypoints the path is drawn as its waypoints (yellow lights on the cells they fall in)
+	// instead of every cell (blue).
+	//std::vector<int> prunedTiles; std::vector<path_planner::Waypoint> waypoints; (was; now path.waypoints)
+	path_planner::Path path;
+	bool showWaypoints = false; //the panel's Waypoints toggle / W
+	double pathCost = 0;   //g( goal ): the path's cost (metres, weighted by 1 + w_T * ( 1 - T ) for Traversability A*)
+	//double pathLength = 0; (was; now path_planner::computePathLength( path ))
+	path_planner::FailureReason failureReason = path_planner::FailureReason::no_path; //why the last plan has no path
+	bool navDirty = true;  //set when start / goal / the map change; main() then re-plans
+
+	/**
+	 * Create a board with a flat map of newMapSize cells per side; loads the sprites.
+	 *
+	 * @param height  Height of the board, in pixels.
+	 * @param width   Width of the board, in pixels.
+	 * @param origin  Top-left corner of the board, in window coordinates (pixels).
+	 */
+	Board(float height, float width, sf::Vector2f origin);
+
+	/**
+	 * Loads maps/<name>.gridmap, or starts a new flat map if it doesn't exist. Name is cleaned first (cleanMapName).
+	 *
+	 * @param name  Map name as typed; replaced by the cleaned name.
+	 */
+	void importBoard(string& name);
+	/**
+	 * Save the map, with the start and goal, to maps/<name>.gridmap.
+	 *
+	 * @param name  Map name (already cleaned), without the extension.
+	 */
+	void exportBoard(string name);
+	/**
+	 * Names of the maps saved in maps/ (".gridmap" files, without the extension), sorted.
+	 *
+	 * @return  The sorted names; empty when maps/ is missing.
+	 */
+	static vector<string> getSavedMapNames();
+	/**
+	 * "rugged", "rugged.gridmap", "maps/rugged" and " rugged " all become "rugged"; "" becomes "flat".
+	 *
+	 * @param name  Map name as typed.
+	 * @return      The bare map name.
+	 */
+	static string cleanMapName(string name);
+	/**
+	 * Check whether a map is one of the example maps that tools/generate_maps makes and the tests read.
+	 *
+	 * @param name  Map name (already cleaned).
+	 * @return      True for flat, rugged, dungeon and hybrid; SAVE then saves a copy instead of overwriting them.
+	 */
+	static bool isExampleMap(const string& name);
+
+	/**
+	 * Keep the configuration and build the planners from it. Call before importBoard().
+	 *
+	 * @param newConfiguration               The core's: layer names, planner weight.
+	 * @param newUserInterfaceConfiguration  The app's: the new map resolution (and the menu's defaults).
+	 */
+	void applyConfiguration(const path_planner::Configuration& newConfiguration,
+		const UserInterfaceConfiguration& newUserInterfaceConfiguration);
+	/**
+	 * Refresh what depends on the traversability layer after loading: its normalization, the pit / wall cells, a re-plan.
+	 */
+	void updateGrid();
+	//getCell(index) / getTileIndex(cell) (was; now GridMap::getCellFromIndex / GridMap::getIndexFromCell)
+	/**
+	 * Plans on the traversability layer with the chosen algorithm and stores the path / OPEN / CLOSED cells for drawing.
+	 *
+	 * @param algorithm  Planner to use; without both a start and a goal, the path is cleared instead.
+	 */
+	void replan(path_planner::PathAlgorithm algorithm);
+
+	/**
+	 * Where the board is drawn in the window, and how big (pixels); the cell size follows from the map size.
+	 *
+	 * @param width      Width of the board, in pixels.
+	 * @param height     Height of the board, in pixels.
+	 * @param newOrigin  Top-left corner of the board, in window coordinates (pixels).
+	 */
+	void setScreenArea(float width, float height, sf::Vector2f newOrigin);
+
+	/**
+	 * Draw the board in the current view, with its lights, the placement preview and the highlights.
+	 *
+	 * @param window  Window to draw into.
+	 */
+	void drawBoard(sf::RenderTarget& window); //draws the chosen view, the search, the path, start / goal, highlights (was sf::RenderWindow&; any target, so it can be drawn off-screen)
+	/**
+	 * Switch to the next map view, wrapping around after the last.
+	 */
+	void cycleView();
+
+	/**
+	 * Gets the position of the cell from index number (N), in the window.
+	 *
+	 * @param N  Cell index (row * columns + column).
+	 * @return   Top-left corner of the cell, in window coordinates (pixels).
+	 */
+	sf::Vector2f getTilePos(int N);
+	/**
+	 * Gets the index of the cell under a window position (-1 if the position is outside the board).
+	 *
+	 * @param x  Horizontal position, in window coordinates (pixels).
+	 * @param y  Vertical position, in window coordinates (pixels).
+	 * @return   Cell index (row * columns + column), or -1 outside the board.
+	 */
+	int getTileN(float x, float y);
+
+	// --- placing the start and goal (TilePlacement.cpp) ---
+	// Click a cell to select it, pick from the list with Up / Down (the cell previews it), click it again (or Enter) to
+	// place, right-click / Backspace to unselect. Start and Goal are offered on every traversable cell (they move there if
+	// they already exist); never on a lethal or unknown cell. Clear is offered on the cell that is the start or goal.
+	bool isPlacing = false;
+	int placingTile = -1;
+	std::vector<PlacementOption> placementOptions;
+	int placementChoice = 0;
+	/**
+	 * Select a cell and list what can be placed on it; cancels instead when nothing can (lethal or outside).
+	 *
+	 * @param tile  Cell index (row * columns + column).
+	 */
+	void beginPlacement(int tile);
+	/**
+	 * Move the highlighted option in the list, wrapping around in both directions.
+	 *
+	 * @param step  Number of options to move (+1 down, -1 up).
+	 */
+	void movePlacementChoice(int step);
+	/**
+	 * Place, move or clear the start / goal as the highlighted option says, set navDirty and end the selection.
+	 */
+	void confirmPlacement();
+	/**
+	 * Unselect the cell and clear the option list.
+	 */
+	void cancelPlacement();
+	/**
+	 * Get the plain name of a placement option.
+	 *
+	 * @param option  The option.
+	 * @return        "Start", "Goal" or "Clear".
+	 */
+	static string getPlacementName(PlacementOption option);
+	/**
+	 * Get the label of a placement option as shown in the list.
+	 *
+	 * @param option  The option.
+	 * @return        "Move start" / "Move goal" when it already exists, otherwise its plain name.
+	 */
+	string getPlacementLabel(PlacementOption option) const; //as shown in the list: "Move start" when the start exists
+
+	// (terrain editing with a brush is archived: .archive/2026-11-20_terrain-editing)
+
+	//size of a new map (cells per side) when importBoard() finds no saved map; set from the menu. Saved maps keep their size.
+	//The default is the configuration's user_interface.new_map_size (36, 3.6 m: fits on a 1080p screen at 20 px cells, so the
+	//20 x 20 sprites are drawn 1:1). (was: static constexpr int DEFAULT_MAP_SIZE = 36;)
+	int newMapSize = 36;
+	static constexpr int MIN_MAP_SIZE = 5, MAX_MAP_SIZE = 180; //180 -> 4 px cells, the smallest that still shows the lights
+
+	// --- the sprites (assets/Textures), drawn one per cell at cell size, as on the main branch ---
+	// Every cell sprite is the same brown floor plus coloured lights. At load time each is split in two:
+	//  groundTexture: the floor's brown as brightness only (grey), so a vertex colour can recolour it per cell
+	//  light textures: only the pixels where that sprite differs from floorTile.png (its lights), the rest transparent
+	sf::Texture wallTexture;          //stone (wall.png, 10 x 10): lethal cells that stand above the ground around them
+	sf::Texture pitTexture;           //a dark hollow (pit.png, 10 x 10): lethal cells that lie below the ground around them
+	sf::Texture groundTexture;        //from floorTile.png
+	sf::Texture startLightTexture;    //startTile.png: green lights
+	sf::Texture goalLightTexture;      //endTile.png: red lights
+	sf::Texture pathLightTexture;     //light_blue.png: the path
+	sf::Texture searchedLightTexture; //light_purple.png: CLOSED, the cells the algorithm expanded
+	sf::Texture openLightTexture;     //light_orange.png: OPEN, the cells found but not yet expanded
+	sf::Texture waypointLightTexture; //light_yellow.png: the cells the waypoints fall in
+	// --- lethal cells: wall or pit ---
+	// A lethal cell (T = 0) may be a raised block or a hole, which the traversability alone can't tell apart. Each
+	// connected area of lethal cells is a pit when its mean elevation is below the mean elevation of the traversable
+	// cells bordering it, and a wall otherwise (also when the map has no elevation). Not drawn at the moment (every view
+	// retints the floor sprite), but kept up to date for when the wall / pit sprites return.
+	std::vector<bool> pitCells; //true for the lethal cells drawn as a pit
+	// Filled by updateGrid() with path_planner::buildPitCells (src/Core/Traversability/LethalAreas.hpp).
+	// (was: void updatePitCells(), the same flood fill in the app)
+	/**
+	 * What colour a cell's floor sprite is retinted to (Terrain view: browns by elevation; data views: the colour map).
+	 *
+	 * @param index  Cell index (row * columns + column).
+	 * @return       The colour for the current view; black when the value is unknown.
+	 */
+	sf::Color getGroundColor(int index);
+	/**
+	 * What colour a value of the current view's layer is drawn in (used by the cells and by the legend).
+	 *
+	 * @param value  Value of the view's layer (metres, 0 .. 1, or m^2); NaN = unknown.
+	 * @return       The colour; black when the value is unknown.
+	 */
+	sf::Color getValueColor(float value);
+	/**
+	 * Get the name of the layer the current view shows (the elevation layer for Terrain and Elevation).
+	 *
+	 * @return  The layer name.
+	 */
+	std::string getViewLayer() const;
+	/**
+	 * Get the range of values the current view's colour scale covers (values outside it get the goal colours).
+	 *
+	 * @param lowest   Set to the value at the bottom of the scale.
+	 * @param highest  Set to the value at the top of the scale.
+	 */
+	void getViewRange(float& lowest, float& highest) const;
+	// The legend: a vertical colour bar of the current view's scale (top = highest value), with five labelled ticks
+	// and units, the view's name written up its left side, a "lethal" swatch above it in the Traversability view, and
+	// an "unknown" (black) swatch below it.
+	/**
+	 * Draw the legend of the current view in a column.
+	 *
+	 * @param window  Target to draw into.
+	 * @param font    Font for the labels.
+	 * @param area    The legend's column, in window coordinates (pixels): the bar runs down its left side.
+	 */
+	void drawLegend(sf::RenderTarget& window, const sf::Font& font, sf::FloatRect area);
+
+private:
+	/**
+	 * Recompute the cell size (tileW, tileH) in pixels from the board size and the map size.
+	 */
+	void updateGeometry(); //tile size from the board size and the map size
+	/**
+	 * Load the wall and pit textures and split the cell sprites into the grey ground texture and the light textures.
+	 */
+	void loadSprites();
+	//float elevationLowest = 0.f, elevationHighest = 0.f; (was the lowest / highest height, the Elevation view's range)
+	float elevationExtent = 0.01f; //m: the Terrain and Elevation views run from -elevationExtent to +elevationExtent
+	                               //(the largest |height| on the map, at least 1 cm; set by updateElevationExtent())
+	/**
+	 * Set elevationExtent from the map's elevation layer.
+	 */
+	void updateElevationExtent();
+	float varianceExtent = 0.0001f; //m^2: the Variance view runs from 0 to the largest variance on the map (at least this)
+	/**
+	 * Set varianceExtent from the map's variance layer.
+	 */
+	void updateVarianceExtent();
+};
