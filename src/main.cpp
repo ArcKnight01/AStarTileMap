@@ -19,12 +19,12 @@
 #include "Dropdown.h"
 #include "Toggle.h"
 #include "Dialog.h"
-#include "ExportPanel.h"
 #include "ControlsList.h"
+#include "Configuration.hpp"
 #include "GridMapFile.h"
-#include "RosExport.h"
+#include "PathPlanner.hpp"
 #include <filesystem>
-#include <fstream>
+#include <iostream>
 
 using namespace sf;
 /* DEFINE GAMESTATES HERE */
@@ -34,6 +34,7 @@ using namespace sf;
 //   PLAYING --window X----------------------------------> closes the program (asks "Save changes?" the same way)
 //   MENU    --EXIT (click it, or press Esc)-------------> closes the program
 // SAVE (or Ctrl+S) saves without leaving; on an example map it asks for a name and saves a copy instead.
+// (EXPORT, which wrote ROS 2 message files, is gone on this branch with core/export)
 // (was: PLAYING --SAVE & MENU (click it, or press E)--> MENU, always saving; PLAYING --Esc--> MENU, never saving and
 //  without asking; the window X closed without saving)
 // TODO: START both loads and creates (type a saved map's name, or a new one), which relies on remembering map names.
@@ -50,12 +51,13 @@ const float boardMargin = 40;  //empty space between the window edge and the map
 const float panelWidth = 300;  //the side panel right of the map (was 260; widened so the Searched and Waypoints toggles fit side by side)
 //the colour-scale legend: a column between the map and the panel's text, controls and buttons (Board::drawLegend)
 const float legendColumnWidth = 104;
-//the PLAYING window is at least this tall, so the side panel fits: its text ends about 740 px down in Set terrain mode,
-//and the SAVE / EXPORT / MENU stack (3 x 44 px + 2 x 12 px gaps) sits 40 px above the bottom with about 20 px to spare
+//the PLAYING window is at least this tall, so the side panel fits: its text ends about 840 px down in Set traversability
+//mode, and the SAVE / MENU stack (2 x 44 px + a 12 px gap) sits 40 px above the bottom
 //(was windowH = 800 before the searched-cells toggle, then 880 with the buttons side by side)
-//(then 960; now 1040: the Colours dropdown added three lines, so the text ends about 815 px down)
+//(then 960; then 1040: the Colours dropdown added three lines; still 1040: the second toggle line (Waypoints) takes
+// the room the EXPORT button left)
 const float playMinHeight = 1040;
-//the SAVE / EXPORT / MENU buttons, stacked at the bottom of the panel: each this tall, with at least this much space between
+//the SAVE / MENU buttons, stacked at the bottom of the panel: each this tall, with at least this much space between
 const float panelButtonHeight = 44;
 const float panelButtonGap = 12;
 //PLAYING: the window resizes to the map. Each cell gets the biggest of these sizes that fits on the screen, so the
@@ -88,6 +90,16 @@ void centerText(Text& text, float x, float y) {
  */
 int main(int argc, char* argv[])
 {
+	//every parameter of the core and the app (layer names, planner weight, start-cell policy, brush steps)
+	const std::string configurationFile = "config/path_planner.yaml";
+	path_planner::Configuration configuration = path_planner::load_configuration(configurationFile);
+	if (configuration.loaded) {
+		std::cout << "Loaded " << configurationFile << std::endl;
+	}
+	else {
+		std::cout << configurationFile << " not found: using the defaults of core/config/Configuration.hpp" << std::endl;
+	}
+
 	// Create a Window to Display Graphics, Define Size and Window Name
 	RenderWindow window(VideoMode((unsigned int)windowW, (unsigned int)windowH), "Aidan's TileMap");
 
@@ -112,26 +124,33 @@ int main(int argc, char* argv[])
 	Text algorithmLabel("Algorithm", font, 24);
 	algorithmLabel.setPosition(windowW / 2 - 230, 350);
 	Dropdown algorithmDropdown;
-	algorithmDropdown.setup(font, Vector2f(windowW / 2, 415), Vector2f(460, 56), getPathAlgorithmNames());
+	//starts on the configuration's planner.algorithm
+	algorithmDropdown.setup(font, Vector2f(windowW / 2, 415), Vector2f(460, 56), path_planner::get_path_algorithm_names(),
+		(int)path_planner::get_path_algorithm(configuration.planner.algorithm));
 
 	//size of a new map, in cells per side (a saved map keeps its own size)
 	Text sizeLabel("Size of a new map (cells per side)", font, 24);
 	sizeLabel.setPosition(windowW / 2 - 230, 475);
 	TextBox mapSizeBox;
-	mapSizeBox.setup(font, Vector2f(windowW / 2, 540), Vector2f(460, 56), std::to_string(Board::DEFAULT_MAP_SIZE), 3);
+	const int defaultMapSize = std::max(Board::MIN_MAP_SIZE, std::min(Board::MAX_MAP_SIZE, configuration.grid_map.new_map_size));
+	mapSizeBox.setup(font, Vector2f(windowW / 2, 540), Vector2f(460, 56), std::to_string(defaultMapSize), 3);
 	Text sizeHint("", font, 16);
 	sizeHint.setFillColor(Color(170, 170, 170));
-	sizeHint.setString(std::to_string(Board::MIN_MAP_SIZE) + " to " + std::to_string(Board::MAX_MAP_SIZE) + " at 0.1 m per cell. "
-		+ std::to_string(Board::DEFAULT_MAP_SIZE) + " is the default.\nThe window resizes to the map: 40, 20, 10 or 5 px cells.");
+	{
+		std::ostringstream resolution;
+		resolution << configuration.grid_map.new_map_resolution;
+		sizeHint.setString(std::to_string(Board::MIN_MAP_SIZE) + " to " + std::to_string(Board::MAX_MAP_SIZE) + " at " + resolution.str()
+			+ " m per cell. " + std::to_string(defaultMapSize) + " is the default.\nThe window resizes to the map: 40, 20, 10 or 5 px cells.");
+	}
 	sizeHint.setPosition(windowW / 2 - 230, 578);
 	//the number in the size box, or the default if it is empty / not a number; kept within MIN_MAP_SIZE .. MAX_MAP_SIZE
 	auto getNewMapSize = [&]() {
-		int size = Board::DEFAULT_MAP_SIZE;
+		int size = defaultMapSize;
 		try {
 			if (!mapSizeBox.getText().empty()) size = std::stoi(mapSizeBox.getText());
 		}
 		catch (const std::exception&) {
-			size = Board::DEFAULT_MAP_SIZE;
+			size = defaultMapSize;
 		}
 		return std::max(Board::MIN_MAP_SIZE, std::min(Board::MAX_MAP_SIZE, size));
 	};
@@ -146,42 +165,13 @@ int main(int argc, char* argv[])
 
 	// --- PLAYING screen: side panel to the right of the map ---
 	//Button saveMenuButton; (was one SAVE & MENU button that always saved)
-	//SAVE, EXPORT and MENU in a row at the bottom of the panel (positioned by layoutForMap() when a map starts)
+	//SAVE and MENU at the bottom of the panel (positioned by layoutForMap() when a map starts)
+	//(was also EXPORT, between them: ROS 2 message files of the maps, path, waypoints and poses)
 	Button saveButton;
-	Button exportButton;
 	Button menuButton;
-	//the "Save changes?" / "Save a copy as" dialog, and the EXPORT panel; while either is open it takes all input
+	//the "Save changes?" / "Save a copy as" dialog; while it is open it takes all input
 	Dialog dialog;
 	dialog.setup(font);
-	ExportPanel exportPanel;
-	//the EXPORT rows: what is exported, as which ROS 2 message, on which topic (ROS2_PLAN.md), and into which file
-	//(exports/<map>_<suffix>.yaml). The first three are whole maps (up to ~300 KB), so Copy puts a ros2 topic pub
-	//command for the saved file on the clipboard; the path and the poses are small, so Copy puts the YAML itself there.
-	struct ExportItem {
-		std::string name;
-		std::string type;  //ROS 2 message type (or what the plain text is)
-		std::string topic; //topic name ("" for plain text that is not a message)
-		std::string file;  //file name after "<map>_", with its extension
-		bool large;        //true: Copy gives a command for the file instead of the YAML
-	};
-	const std::vector<ExportItem> exportItems = {
-		{ "Elevation map",    "grid_map_msgs/msg/GridMap",     "elevation_map", "elevation_map.yaml",  true },
-		{ "Cost map",         "grid_map_msgs/msg/GridMap",     "cost_map",      "cost_map.yaml",       true },
-		{ "Cost map (Nav2)",  "nav_msgs/msg/OccupancyGrid",    "cost_map_grid", "cost_map_grid.yaml",  true },
-		{ "Path",             "nav_msgs/msg/Path",             "planned_path",  "planned_path.yaml",   false },
-		{ "Waypoints",        "nav_msgs/msg/Path",             "waypoints",     "waypoints.yaml",      false }, //stamp = arrival time
-		{ "Waypoints (list)", "[x,y] [x,y] ... (husky-stable_ws arguments)", "", "waypoints_list.txt", false },
-		{ "Start pose",       "geometry_msgs/msg/PoseStamped", "start_pose",    "start_pose.yaml",     false },
-		{ "Goal pose",        "geometry_msgs/msg/PoseStamped", "goal_pose",     "goal_pose.yaml",      false }
-	};
-	{
-		std::vector<std::string> names, details;
-		for (const ExportItem& item : exportItems) {
-			names.push_back(item.name);
-			details.push_back(item.topic.empty() ? item.type : item.type + " -> /" + item.topic);
-		}
-		exportPanel.setup(font, names, details);
-	}
 	//a short message over the bottom of the map after saving ("Saved maps/rugged.gridmap"), shown for toastSeconds
 	std::string toastText;
 	Clock toastClock;
@@ -190,12 +180,14 @@ int main(int argc, char* argv[])
 	//the Controls list at the bottom of the panel text: rows of key / mouse sprites and words (ControlsList.h)
 	ControlsList controlsList;
 	controlsList.setup(font, 17, panelLineHeight);
-	//whether the cells the algorithm searched light up purple (same as pressing S); it sits on its own line under the
-	//dropdowns (placed by layoutPanel()), with a purple track to match the searched lights. Off: only the count is shown.
-	//(was "Searched (S)", 240 x 24, alone on its line; the S and W keys are now in the Controls rows)
+	//whether OPEN lights up orange (same as pressing O) and CLOSED purple (same as pressing S); they sit side by side on
+	//the line under the dropdowns (placed by layoutPanel()), each with a track in its lights' colour. Off: only the
+	//counts are shown. (was "Searched", the CLOSED cells only; then "Searched (S)", 240 x 24, alone on its line)
+	Toggle openToggle;
+	openToggle.setup(font, "Open", Vector2f(0, 0), Vector2f(136, 24), true, Color(230, 140, 40), 15);
 	Toggle searchedToggle;
-	searchedToggle.setup(font, "Searched", Vector2f(0, 0), Vector2f(136, 24), true, Color(150, 80, 200), 15);
-	//beside it: the path drawn as its waypoints (yellow) instead of every cell (blue), same as pressing W
+	searchedToggle.setup(font, "Closed", Vector2f(0, 0), Vector2f(136, 24), true, Color(150, 80, 200), 15);
+	//on the next line: the path drawn as its waypoints (yellow) instead of every cell (blue), same as pressing W
 	Toggle waypointsToggle;
 	waypointsToggle.setup(font, "Waypoints", Vector2f(0, 0), Vector2f(136, 24), false, Color(220, 190, 50), 15);
 	//Each panel dropdown sits in a gap of two empty lines left under its label in the panel text (placed by layoutPanel()).
@@ -203,35 +195,37 @@ int main(int argc, char* argv[])
 	const Vector2f panelDropdownSize(280, 36); //(was 240 wide, in the 260 px panel)
 	//the path algorithm, changeable while playing (the menu's dropdown picks the first one). Changing it re-plans at once.
 	Dropdown panelAlgorithmDropdown;
-	panelAlgorithmDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getPathAlgorithmNames());
+	panelAlgorithmDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, path_planner::get_path_algorithm_names());
 	//the view (same as pressing V)
 	Dropdown viewDropdown;
 	viewDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getMapViewNames());
 	//the data views' colour scale: red-yellow-green, viridis or grayscale (Tile.h ColorMap)
 	Dropdown colorMapDropdown;
 	colorMapDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getColorMapNames());
-	//what a left click on the map does: place the start / end, or set terrain (TerrainBrush.h)
+	//what a left click on the map does: place the start / end, or set traversability (TerrainBrush.h)
 	Dropdown clickModeDropdown;
 	clickModeDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getClickModeNames());
-	//only shown with "Set terrain": the height the brush adds (0 flattens), and the brush size
-	Dropdown terrainHeightDropdown;
-	terrainHeightDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getTerrainHeightNames(), 4); //starts on Mound +0.05 m (was Ledge +0.15 m)
+	//only shown with "Set traversability": the value the brush paints (Unknown, Blocked 0 .. Ideal 1), and the brush size
+	//(was terrainHeightDropdown, the height the brush added; started on Mound +0.05 m)
+	Dropdown traversabilityDropdown;
+	traversabilityDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getTraversabilityPresetNames(), 1); //starts on Blocked 0.00
 	Dropdown brushDropdown;
 	brushDropdown.setup(font, Vector2f(0, 0), panelDropdownSize, getBrushNames(), 1);                //starts on 3 x 3 cells
 	ClickMode clickMode = ClickMode::PlaceStartEnd;
-	bool isPaintingTerrain = false; //the left button is held down in Set terrain mode: moving the mouse keeps painting
+	bool isPaintingTerrain = false; //the left button is held down in Set traversability mode: moving the mouse keeps painting
 	int lastPaintedTile = -1;       //so holding the mouse still doesn't paint the same cell every event
 	float panelLeft = 0;            //left edge of the side panel's text, controls and buttons (set by layoutForMap())
 	float panelBottom = 0;          //bottom of the side panel (the window height less the margin; set by layoutForMap())
-	//the height the brush paints (m): picking a preset in the Height dropdown sets it, Up / Down change it in 0.01 m
-	//steps (Shift: 0.05 m), so heights between the presets can be painted too
-	float brushElevation = getTerrainHeights()[terrainHeightDropdown.getSelectedIndex()].elevation;
-	//(was: int brushStrength, how far one click moved the cells toward the height, 10 % .. 100 % on Left / Right)
+	//the traversability the brush paints (NaN: unknown): picking a preset sets it, Up / Down change it in
+	//brush.traversability_step steps (Shift: brush.traversability_big_step), so values between the presets can be painted
+	//(was: float brushElevation, the height in metres, in 0.01 m steps; before that int brushStrength, 10 % .. 100 %)
+	float brushTraversability = getTraversabilityPresets()[traversabilityDropdown.getSelectedIndex()].value;
 
-	//the brush height as shown in the panel, e.g. "+0.07 m"
-	auto getBrushElevationText = [&]() {
+	//the brush value as shown in the panel, e.g. "0.35" or "unknown"
+	auto getBrushTraversabilityText = [&]() {
+		if (std::isnan(brushTraversability)) return std::string("unknown");
 		std::ostringstream out;
-		out << std::showpos << std::fixed << std::setprecision(2) << brushElevation << " m";
+		out << std::fixed << std::setprecision(2) << brushTraversability;
 		return out.str();
 	};
 
@@ -244,7 +238,7 @@ int main(int argc, char* argv[])
 			{ "Left click:", &clickModeDropdown }
 		};
 		if (clickMode == ClickMode::SetTerrain) {
-			dropdowns.push_back({ "Height: " + getBrushElevationText() + " (Up/Down)", &terrainHeightDropdown });
+			dropdowns.push_back({ "Traversability: " + getBrushTraversabilityText() + " (Up/Down)", &traversabilityDropdown });
 			//dropdowns.push_back({ "Brush: " + std::to_string(brushStrength) + "% (Left/Right)", &brushDropdown }); (was)
 			dropdowns.push_back({ "Brush:", &brushDropdown });
 		}
@@ -260,11 +254,13 @@ int main(int argc, char* argv[])
 			float labelTop = boardMargin + (firstPanelDropdownLine + i * panelDropdownLines) * panelLineHeight;
 			dropdowns[i].second->setCenter(Vector2f(panelLeft + panelDropdownSize.x / 2, labelTop + panelLineHeight + panelDropdownSize.y / 2 + 2));
 		}
-		//the searched-cells toggle: on the first line after the dropdowns, centred in that line
+		//the toggles: Open and Closed on the first line after the dropdowns, Waypoints on the next, centred in their lines
 		float toggleLineTop = boardMargin + (firstPanelDropdownLine + (int)dropdowns.size() * panelDropdownLines) * panelLineHeight;
-		//the two toggles side by side, 136 px each with 8 px between them, filling the dropdowns' 280 px
-		searchedToggle.setCenter(Vector2f(panelLeft + 68, toggleLineTop + panelLineHeight / 2));
-		waypointsToggle.setCenter(Vector2f(panelLeft + 212, toggleLineTop + panelLineHeight / 2));
+		//two toggles side by side, 136 px each with 8 px between them, filling the dropdowns' 280 px
+		openToggle.setCenter(Vector2f(panelLeft + 68, toggleLineTop + panelLineHeight / 2));
+		searchedToggle.setCenter(Vector2f(panelLeft + 212, toggleLineTop + panelLineHeight / 2));
+		waypointsToggle.setCenter(Vector2f(panelLeft + 68, toggleLineTop + panelLineHeight * 1.5f));
+		//(was: searchedToggle at panelLeft + 68 and waypointsToggle at panelLeft + 212, on one line)
 	};
 
 	//Window size. Each screen is laid out in a fixed area (layoutW x layoutH drawing units). The program sizes the window
@@ -324,13 +320,12 @@ int main(int argc, char* argv[])
 		//viewDropdown.setup(font, Vector2f(panelLeft + 120, boardMargin + 4 * 25 + 25), Vector2f(240, 40), getMapViewNames(), viewDropdown.getSelectedIndex());
 		layoutPanel();
 		//saveMenuButton.setup(font, "SAVE & MENU", Vector2f(panelLeft + panelWidth / 2, playH - boardMargin - 40), Vector2f(240, 70), 26);
-		//SAVE, EXPORT, MENU stacked top to bottom, the panel's full 240 px wide, panelButtonGap apart, MENU at the bottom
-		//(was a row of three 76 x 50 buttons side by side)
+		//SAVE, MENU stacked top to bottom, the panel's full 280 px wide, panelButtonGap apart, MENU at the bottom
+		//(was SAVE, EXPORT, MENU; before that a row of three 76 x 50 buttons side by side)
 		float buttonStep = panelButtonHeight + panelButtonGap;
 		float menuCenterY = playH - boardMargin - panelButtonHeight / 2;
 		Vector2f buttonSize(280, panelButtonHeight); //(was 240 wide)
-		saveButton.setup(font, "SAVE", Vector2f(panelLeft + 140, menuCenterY - 2 * buttonStep), buttonSize, 20);
-		exportButton.setup(font, "EXPORT", Vector2f(panelLeft + 140, menuCenterY - buttonStep), buttonSize, 20);
+		saveButton.setup(font, "SAVE", Vector2f(panelLeft + 140, menuCenterY - buttonStep), buttonSize, 20);
 		menuButton.setup(font, "MENU", Vector2f(panelLeft + 140, menuCenterY), buttonSize, 20);
 	};
 
@@ -341,7 +336,7 @@ int main(int argc, char* argv[])
 
 	/* DEFINE VARIABLES HERE */
 	GameState gameState = MENU; // the game starts on the menu
-	PathAlgorithm algorithm = PathAlgorithm::AStar;
+	path_planner::PathAlgorithm algorithm = path_planner::get_path_algorithm(configuration.planner.algorithm);
 
 	//lists the saved maps under the text box (later this could become a dropdown that fills the text box)
 	auto refreshSavedMaps = [&]() {
@@ -358,15 +353,17 @@ int main(int argc, char* argv[])
 
 	//MENU -> PLAYING: load (or create) the map named in the text box
 	auto startGame = [&]() {
-		algorithm = (PathAlgorithm)algorithmDropdown.getSelectedIndex();
+		algorithm = (path_planner::PathAlgorithm)algorithmDropdown.getSelectedIndex();
 		panelAlgorithmDropdown.setSelectedIndex(algorithmDropdown.getSelectedIndex()); //the panel starts on the menu's choice
 		//CHARACTER (relic): player.reset(); //the character points at the board, so remove it before replacing the board
 		GameBoard = std::make_unique<Board>(windowH - 2 * boardMargin, windowH - 2 * boardMargin, Vector2f(boardMargin, boardMargin));
+		GameBoard->applyConfiguration(configuration); //layer names and the planners
 		GameBoard->boardname = mapNameBox.getText();
 		GameBoard->newMapSize = getNewMapSize(); //only used if the map doesn't exist yet
 		GameBoard->view = (MapView)viewDropdown.getSelectedIndex(); //keep the view chosen last time
 		GameBoard->colorMap = (ColorMap)colorMapDropdown.getSelectedIndex(); //and the colours
-		GameBoard->showSearched = searchedToggle.isOn();            //and whether searched cells light up
+		GameBoard->showSearched = searchedToggle.isOn();            //and whether CLOSED lights up
+		GameBoard->showOpen = openToggle.isOn();                    //and whether OPEN lights up
 		GameBoard->showWaypoints = waypointsToggle.isOn();          //and whether the path shows as its waypoints
 		GameBoard->importBoard(GameBoard->boardname); //cleans the name: "" -> "flat", "x.gridmap" -> "x"
 		layoutForMap(*GameBoard); //the window resizes to the map
@@ -388,7 +385,6 @@ int main(int argc, char* argv[])
 	//PLAYING -> MENU (saving is done before, by saveMap(); was returnToMenu(bool save), which saved when asked)
 	auto returnToMenu = [&]() {
 		dialog.close();
-		exportPanel.close();
 		mapNameBox.setText(GameBoard->boardname); //so START reopens the same map
 		algorithmDropdown.setSelectedIndex((int)algorithm); //and with the algorithm last chosen in the panel
 		isPaintingTerrain = false;
@@ -399,15 +395,15 @@ int main(int argc, char* argv[])
 	};
 
 	//reads the panel dropdowns after one of them (usedDropdown) was used: a new algorithm re-plans, a new view is shown, a
-	//new click mode shows or hides the terrain dropdowns, and a Height preset sets the brush height (Brush is read when
-	//painting)
+	//new click mode shows or hides the brush dropdowns, and a Traversability preset sets the brush value (Brush is read
+	//when painting)
 	auto applyPanelChoices = [&](Dropdown* usedDropdown) {
-		if (usedDropdown == &terrainHeightDropdown) {
-			brushElevation = getTerrainHeights()[terrainHeightDropdown.getSelectedIndex()].elevation;
+		if (usedDropdown == &traversabilityDropdown) {
+			brushTraversability = getTraversabilityPresets()[traversabilityDropdown.getSelectedIndex()].value;
 		}
 
 
-		PathAlgorithm chosenAlgorithm = (PathAlgorithm)panelAlgorithmDropdown.getSelectedIndex();
+		path_planner::PathAlgorithm chosenAlgorithm = (path_planner::PathAlgorithm)panelAlgorithmDropdown.getSelectedIndex();
 		if (chosenAlgorithm != algorithm) {
 			algorithm = chosenAlgorithm;
 			GameBoard->navDirty = true;
@@ -449,31 +445,32 @@ int main(int argc, char* argv[])
 		return false;
 	};
 
-	//Set terrain: adds the brush's tapered Gaussian of the chosen height around the cell under the mouse (0: flattens).
+	//Set traversability: blends the traversability under the brush toward the chosen value (Unknown: makes it unknown).
 	//Once per click, and once more each time a drag enters another cell (lastPaintedTile).
 	auto paintTerrain = [&](int tile) {
 		if (tile == -1 || tile == lastPaintedTile) {
 			return;
 		}
-		//float elevation = getTerrainHeights()[terrainHeightDropdown.getSelectedIndex()].elevation; (was the preset only)
 		int brushWidth = getBrushWidths()[brushDropdown.getSelectedIndex()];
-		GameBoard->setTerrainHeight(tile, brushElevation, brushWidth); //(was: also brushStrength / 100.f)
+		GameBoard->setTraversability(tile, brushTraversability, brushWidth); //(was: setTerrainHeight(tile, brushElevation, ...))
 		lastPaintedTile = tile;
 	};
 
-	//Set terrain: Up / Down raise or lower the brush height by one step. The height is rounded to whole centimetres so
-	//repeated steps don't drift (0.01 is not exact in binary); when it lands on a preset, the Height dropdown shows it.
-	auto changeBrushElevation = [&](float step) {
+	//Set traversability: Up / Down raise or lower the brush value by one step, kept within 0 .. 1 and rounded to whole
+	//hundredths so repeated steps don't drift; from Unknown, the first step starts at 0. When it lands on a preset, the
+	//Traversability dropdown shows it. (was changeBrushElevation: metres, unbounded)
+	auto changeBrushTraversability = [&](float step) {
 
 
 		// pseudo-code:
-		// brushElevation = round( 100 * ( brushElevation + step ) ) / 100
+		// value = clamp( round( 100 * ( value + step ) ) / 100, 0, 1 )        (unknown counts as 0)
 
 
-		brushElevation = std::round(100.f * (brushElevation + step)) / 100.f + 0.f; //+ 0.f turns -0.00 into +0.00
-		std::vector<TerrainHeight> presets = getTerrainHeights();
+		float current = std::isnan(brushTraversability) ? 0.f : brushTraversability;
+		brushTraversability = std::max(0.f, std::min(1.f, std::round(100.f * (current + step)) / 100.f)) + 0.f;
+		std::vector<TraversabilityPreset> presets = getTraversabilityPresets();
 		for (int i = 0; i < (int)presets.size(); i++) {
-			if (std::fabs(presets[i].elevation - brushElevation) < 0.001f) terrainHeightDropdown.setSelectedIndex(i);
+			if (std::fabs(presets[i].value - brushTraversability) < 0.001f) traversabilityDropdown.setSelectedIndex(i);
 		}
 	};
 
@@ -504,7 +501,7 @@ int main(int argc, char* argv[])
 			pendingAfterSave = then;
 			dialogPurpose = DialogPurpose::SaveCopy;
 			overwriteName.clear();
-			dialog.open("'" + GameBoard->boardname + "' is an example map (tools/generate_maps makes it).\nSave a copy as:",
+			dialog.open("'" + GameBoard->boardname + "' is an example map (the tests read it).\nSave a copy as:",
 				{ "Save copy", "Cancel" }, Vector2f(layoutW / 2, layoutH / 2), true, GameBoard->boardname + "_copy");
 			return;
 		}
@@ -552,75 +549,6 @@ int main(int argc, char* argv[])
 		GameBoard->boardname = name;
 		window.setTitle("Aidan's TileMap - " + name);
 		saveMap(pendingAfterSave); //no longer an example map, so this saves and goes on
-	};
-
-	//EXPORT: writes the row's ROS 2 message to exports/<map>_<topic>.yaml, and / or copies it (or a command for it)
-	auto exportItem = [&](ExportChoice choice) {
-		const ExportItem& item = exportItems[choice.row];
-		const std::vector<int>& path = GameBoard->pathTiles;
-		std::ostringstream yaml;
-		std::string missing; //why there is nothing to export, if so
-		switch (choice.row) {
-		case 0:
-			if (GameBoard->map.hasLayer("elevation")) writeGridMapMessage(yaml, GameBoard->map, { "elevation" });
-			else missing = "This map has no elevation layer.";
-			break;
-		case 1:
-			writeGridMapMessage(yaml, GameBoard->map, GameBoard->map.getLayerNames());
-			break;
-		case 2:
-			writeOccupancyGridMessage(yaml, GameBoard->map, GameBoard->costMapParameters);
-			break;
-		case 3:
-			if (!path.empty()) writePathMessage(yaml, GameBoard->map, path);
-			else missing = "There is no path yet (place a start and an end it can reach).";
-			break;
-		case 4:
-			if (!GameBoard->waypoints.empty()) writeWaypointsMessage(yaml, GameBoard->waypoints);
-			else missing = "There are no waypoints yet (they come with a path).";
-			break;
-		case 5:
-			//the positions only, as husky-stable_ws's unified_waypoint_control.py takes them on the command line (it reads
-			//its last argument as the marker heights, which are not part of the plan)
-			if (!GameBoard->waypoints.empty()) yaml << getWaypointListText(GameBoard->waypoints) << "\n";
-			else missing = "There are no waypoints yet (they come with a path).";
-			break;
-		case 6:
-			if (GameBoard->startExists) writePoseStampedMessage(yaml, GameBoard->map, GameBoard->startPos, path.empty() ? 0.0 : getPathYaw(GameBoard->map, path, 0));
-			else missing = "There is no start yet.";
-			break;
-		case 7:
-			if (GameBoard->endExists) writePoseStampedMessage(yaml, GameBoard->map, GameBoard->endPos, path.empty() ? 0.0 : getPathYaw(GameBoard->map, path, (int)path.size() - 1));
-			else missing = "There is no goal (end) yet.";
-			break;
-		}
-		if (!missing.empty()) {
-			exportPanel.setStatus(missing);
-			return;
-		}
-
-
-		//the file: always for Save file, and for Copy of a large item (its command reads the file)
-		std::string filename = "exports/" + GameBoard->boardname + "_" + item.file; //(was "_" + item.topic + ".yaml")
-		if (!choice.copy || item.large) {
-			std::filesystem::create_directories("exports");
-			std::ofstream file(filename);
-			file << yaml.str();
-		}
-		if (!choice.copy) {
-			exportPanel.setStatus("Saved " + filename);
-			return;
-		}
-		if (item.large) {
-			//canonical: the real path (build/exports is a link to the repository's exports/), so the command works anywhere
-			std::string command = getRosPublishCommand(item.topic, item.type, std::filesystem::canonical(filename).string());
-			Clipboard::setString(command);
-			exportPanel.setStatus("Copied a ros2 topic pub command for " + filename);
-		}
-		else {
-			Clipboard::setString(yaml.str());
-			exportPanel.setStatus("Copied the " + item.name + (item.topic.empty() ? "" : " YAML (" + item.type + ")"));
-		}
 	};
 
 	// Run the Program while the Window is Open
@@ -687,21 +615,20 @@ int main(int argc, char* argv[])
 			if (event.type == sf::Event::MouseButtonReleased && event.mouseButton.button == sf::Mouse::Left) {
 				isPaintingTerrain = false;
 			}
-			//an open dialog or EXPORT panel takes every event, so nothing behind it reacts
+			//an open dialog takes every event, so nothing behind it reacts
 			if (dialog.isOpen()) {
 				int choice = dialog.handleEvent(event, mouse);
 				if (choice >= 0) handleDialogChoice(choice);
-				continue;
-			}
-			if (exportPanel.isOpen()) {
-				ExportChoice choice = exportPanel.handleEvent(event, mouse);
-				if (choice.row >= 0) exportItem(choice);
 				continue;
 			}
 			//the panel dropdowns (algorithm, view, left click, height, brush): an open list sits on top of the map and
 			//panel, so they get clicks first
 			//(was only the view dropdown: if (... && viewDropdown.handleClick(mouse)) { GameBoard->view = ...; continue; })
 			if (event.type == sf::Event::MouseButtonPressed && event.mouseButton.button == sf::Mouse::Left && handlePanelClick(mouse)) {
+				continue;
+			}
+			if (event.type == sf::Event::MouseButtonPressed && event.mouseButton.button == sf::Mouse::Left && openToggle.handleClick(mouse)) {
+				GameBoard->showOpen = openToggle.isOn();
 				continue;
 			}
 			if (event.type == sf::Event::MouseButtonPressed && event.mouseButton.button == sf::Mouse::Left && searchedToggle.handleClick(mouse)) {
@@ -716,10 +643,6 @@ int main(int argc, char* argv[])
 			bool leftPress = event.type == sf::Event::MouseButtonPressed && event.mouseButton.button == sf::Mouse::Left;
 			if (leftPress && saveButton.contains(mouse)) {
 				saveMap(AfterSave::Stay);
-				continue;
-			}
-			if (leftPress && exportButton.contains(mouse)) {
-				exportPanel.open(Vector2f(layoutW / 2, layoutH / 2), std::min(620.f, layoutW - 20));
 				continue;
 			}
 			if (leftPress && menuButton.contains(mouse)) {
@@ -768,14 +691,14 @@ int main(int argc, char* argv[])
 				//	}
 				//}
 				//NEW controls: Up / Down choose what to place on the selected tile, Enter places it, Backspace unselects.
-				//With Set terrain, Up / Down raise / lower the brush height instead (Shift: bigger steps).
-				float heightStep = event.key.shift ? brushHeightBigStep : brushHeightStep;
+				//With Set traversability, Up / Down raise / lower the brush value instead (Shift: bigger steps).
+				float valueStep = (float)(event.key.shift ? configuration.brush.traversability_big_step : configuration.brush.traversability_step);
 				if (event.key.code == sf::Keyboard::Up) {
-					if (clickMode == ClickMode::SetTerrain) changeBrushElevation(+heightStep);
+					if (clickMode == ClickMode::SetTerrain) changeBrushTraversability(+valueStep);
 					else GameBoard->movePlacementChoice(-1);
 				}
 				if (event.key.code == sf::Keyboard::Down) {
-					if (clickMode == ClickMode::SetTerrain) changeBrushElevation(-heightStep);
+					if (clickMode == ClickMode::SetTerrain) changeBrushTraversability(-valueStep);
 					else GameBoard->movePlacementChoice(+1);
 				}
 				//(was: Set terrain: Left / Right made the brush weaker / stronger; the brush is additive now, with no strength)
@@ -785,15 +708,20 @@ int main(int argc, char* argv[])
 				if (event.key.code == sf::Keyboard::BackSpace) {
 					GameBoard->cancelPlacement();
 				}
-				//V: show the next layer (Terrain, Cost, Traversability, Slope, Roughness, Step)
+				//V: show the next layer (Terrain, Elevation, Traversability, Variance)
 				if (event.key.code == sf::Keyboard::V) {
 					GameBoard->cycleView();
 					viewDropdown.setSelectedIndex((int)GameBoard->view);
 				}
-				//S: show / hide the purple searched cells (same as the toggle)
+				//S: show / hide CLOSED, the purple searched cells (same as the Closed toggle)
 				if (event.key.code == sf::Keyboard::S) {
 					searchedToggle.setOn(!searchedToggle.isOn());
 					GameBoard->showSearched = searchedToggle.isOn();
+				}
+				//O: show / hide OPEN, the orange frontier (same as the Open toggle)
+				if (event.key.code == sf::Keyboard::O) {
+					openToggle.setOn(!openToggle.isOn());
+					GameBoard->showOpen = openToggle.isOn();
 				}
 				//W: show the path as its waypoints (yellow) or as every cell (blue), same as the Waypoints toggle
 				if (event.key.code == sf::Keyboard::W) {
@@ -854,7 +782,7 @@ int main(int argc, char* argv[])
 					//NEW controls: click a tile to select it; click the same tile again to place the previewed type.
 					//Clicking a different tile moves the selection there; clicks outside the map are ignored.
 					int clickedTile = GameBoard->getTileN(mouse.x, mouse.y);
-					//Set terrain: the click paints, and painting goes on while the button is held (MouseMoved below)
+					//Set traversability: the click paints, and painting goes on while the button is held (MouseMoved below)
 					if (clickMode == ClickMode::SetTerrain) {
 						if (clickedTile != -1) {
 							isPaintingTerrain = true;
@@ -894,7 +822,7 @@ int main(int argc, char* argv[])
 					GameBoard->cancelPlacement();
 				}
 			}
-			//Set terrain: dragging with the left button held paints every cell the mouse passes over; releasing it stops
+			//Set traversability: dragging with the left button held paints every cell the mouse passes over; releasing it stops
 			//(the event's own position, not the frame's mouse, so a fast drag paints every cell it crossed between frames)
 			if (event.type == sf::Event::MouseMoved && isPaintingTerrain) {
 				Vector2f dragPosition = window.mapPixelToCoords(Vector2i(event.mouseMove.x, event.mouseMove.y));
@@ -935,17 +863,17 @@ int main(int argc, char* argv[])
 		//OLD controls: convertTile() applied the Space / Enter edits; tiles are now placed with Board::confirmPlacement()
 		//GameBoard->convertTile();
 		if (!GameBoard->terrainEditedTiles.empty()) {
-			//the terrain was painted this frame: rebuild the cost around the painted cells (once per frame, however many
-			//cells a drag crossed); this marks the plan out of date, so it is re-planned just below
-			GameBoard->updateCostMap();
+			//the traversability was painted this frame: rebuild the planner's Grid (once per frame, however many cells a
+			//drag crossed); this marks the plan out of date, so it is re-planned just below (was updateCostMap())
+			GameBoard->updateGrid();
 		}
 		if (GameBoard->navDirty) {
-			//start / end changed (or a map was loaded): re-plan on the cost layer with the chosen algorithm;
-			//searched cells are tinted purple, the path is blue
+			//start / end changed (or a map was loaded): re-plan on the traversability layer with the chosen algorithm;
+			//OPEN is tinted orange, CLOSED purple, the path is blue
 			GameBoard->replan(algorithm);
 		}
 		GameBoard->drawBoard(window);
-		//Set terrain: outline the cells the brush would paint under the mouse
+		//Set traversability: outline the cells the brush would paint under the mouse
 		if (clickMode == ClickMode::SetTerrain) {
 			GameBoard->drawTerrainBrush(window, GameBoard->leftMousePos, getBrushWidths()[brushDropdown.getSelectedIndex()]);
 		}
@@ -998,30 +926,28 @@ int main(int argc, char* argv[])
 		for (const std::pair<std::string, Dropdown*>& dropdown : getPanelDropdowns()) {
 			info += dropdown.first + "\n\n\n";
 		}
-		info += "\n\n"; //the searched-cells toggle is drawn in the first of these lines (layoutPanel()), the second is a gap
+		info += "\n\n\n"; //the toggles are drawn in the first two of these lines (layoutPanel()), the third is a gap
+		//(was "\n\n": one toggle line and a gap)
+		std::string openClosedText = "open " + std::to_string(GameBoard->openTiles.size()) + ", closed " + std::to_string(GameBoard->closedTiles.size());
 		if (!(GameBoard->startExists && GameBoard->endExists)) {
 			info += "Place a start and an end:\nclick a cell, then pick\nStart or End\n";
 		}
 		else if (GameBoard->pathTiles.empty()) {
-			//(was: "No path!" for every reason) the planner says why: e.g. the start is not walkable (shown with a red frame)
-			std::string reason = getPlanStatusText(GameBoard->planStatus);
+			//(was: "No path!" for every reason) the planner says why: e.g. the start is unknown or not traversable
+			//(shown with a red frame), or the end is outside the map
+			std::string reason = path_planner::get_failure_reason_text(GameBoard->failureReason);
 			reason[0] = (char)std::toupper((unsigned char)reason[0]);
 			info += reason + "!\n";
-			info += "Searched: " + std::to_string(GameBoard->searchedTiles.size()) + " cells\n";
+			info += "Searched: " + openClosedText + "\n";
 		}
 		else {
 			//path length in metres: each straight step is one cell, each diagonal step sqrt(2) cells
-			double lengthMetres = 0;
-			for (std::size_t i = 1; i < GameBoard->pathTiles.size(); i++) {
-				lengthMetres += getDistance(GameBoard->map, GameBoard->pathTiles[i - 1], GameBoard->pathTiles[i]);
-			}
 			info += "Path: " + std::to_string(GameBoard->pathTiles.size()) + " cells, "
-				+ toText(lengthMetres, 1) + " m\n";
-			//info += "Path cost: " + toText(GameBoard->pathCost, 1) + "\n"; (cost and searched share a line now, so the
-			//info += "Searched: " + std::to_string(GameBoard->searchedTiles.size()) + " cells\n"; waypoints fit in three)
-			info += "Cost: " + toText(GameBoard->pathCost, 1) + ", searched: " + std::to_string(GameBoard->searchedTiles.size()) + "\n";
-			double waypointsTime = GameBoard->waypoints.empty() ? 0.0 : GameBoard->waypoints.back().time;
-			info += "Waypoints: " + std::to_string(GameBoard->waypoints.size()) + ", " + toText(waypointsTime, 1) + " s\n";
+				+ toText(GameBoard->pathLength, 1) + " m\n";
+			//info += "Cost: " + toText(GameBoard->pathCost, 1) + ", searched: " + ...; (was; now OPEN and CLOSED are counted apart)
+			info += "Cost: " + toText(GameBoard->pathCost, 2) + ", " + openClosedText + "\n";
+			//(was: "Waypoints: N, T s" with an arrival time; the waypoints have no time on this branch)
+			info += "Waypoints: " + std::to_string(GameBoard->waypoints.size()) + " (of " + std::to_string(GameBoard->pathTiles.size()) + " cells)\n";
 		}
 		//info += "\nControls:\n"; (the heading is gone: the key / mouse sprites say what they are, and its line holds the S / W row)
 		info += "\n";
@@ -1032,11 +958,11 @@ int main(int argc, char* argv[])
 		std::vector<std::vector<ControlItem>> controlRows;
 		if (clickMode == ClickMode::SetTerrain) {
 			controlRows = {
-				{ { ControlIcon::MouseLeft, "" }, { ControlIcon::Text, "click / drag: add height" } },
-				{ { ControlIcon::ArrowUp, "" }, { ControlIcon::ArrowDown, "" }, { ControlIcon::Text, "height" }, { ControlIcon::WideKey, "Shift" }, { ControlIcon::Text, "x5" } },
+				{ { ControlIcon::MouseLeft, "" }, { ControlIcon::Text, "click / drag: paint" } },
+				{ { ControlIcon::ArrowUp, "" }, { ControlIcon::ArrowDown, "" }, { ControlIcon::Text, "value" }, { ControlIcon::WideKey, "Shift" }, { ControlIcon::Text, "x5" } },
 				//{ { ControlIcon::ArrowLeft, "" }, { ControlIcon::ArrowRight, "" }, { ControlIcon::Text, "strength" } }, (was)
 				{ { ControlIcon::Key, "V" }, { ControlIcon::Text, "view" }, { ControlIcon::WideKey, "Esc" }, { ControlIcon::Text, "menu" } },
-				{ { ControlIcon::Key, "S" }, { ControlIcon::Text, "searched" }, { ControlIcon::Key, "W" }, { ControlIcon::Text, "waypoints" } }
+				{ { ControlIcon::Key, "O" }, { ControlIcon::Text, "open" }, { ControlIcon::Key, "S" }, { ControlIcon::Text, "closed" }, { ControlIcon::Key, "W" }, { ControlIcon::Text, "waypts" } }
 			};
 		}
 		else {
@@ -1047,7 +973,7 @@ int main(int argc, char* argv[])
 				{ { ControlIcon::MouseRight, "" }, { ControlIcon::Text, "/" }, { ControlIcon::WideKey, "Back" }, { ControlIcon::Text, "unselect" } },
 				{ { ControlIcon::Key, "V" }, { ControlIcon::Text, "view" }, { ControlIcon::WideKey, "Ctrl" }, { ControlIcon::Key, "S" }, { ControlIcon::Text, "save" } },
 				{ { ControlIcon::WideKey, "Esc" }, { ControlIcon::Text, "unselect, then menu" } },
-				{ { ControlIcon::Key, "S" }, { ControlIcon::Text, "searched" }, { ControlIcon::Key, "W" }, { ControlIcon::Text, "waypoints" } }
+				{ { ControlIcon::Key, "O" }, { ControlIcon::Text, "open" }, { ControlIcon::Key, "S" }, { ControlIcon::Text, "closed" }, { ControlIcon::Key, "W" }, { ControlIcon::Text, "waypts" } }
 			};
 		}
 		//the rows start on the line after the blank one; leave that many empty lines in the text for them
@@ -1060,9 +986,9 @@ int main(int argc, char* argv[])
 		GameBoard->drawLegend(window, font, FloatRect(panelLeft - legendColumnWidth, boardMargin, legendColumnWidth - 12, panelBottom - boardMargin));
 		//saveMenuButton.draw(window, mouse);
 		saveButton.draw(window, mouse);
-		exportButton.draw(window, mouse);
 		menuButton.draw(window, mouse);
-		searchedToggle.draw(window, mouse); //before the dropdowns, so an open list covers it
+		openToggle.draw(window, mouse); //before the dropdowns, so an open list covers them
+		searchedToggle.draw(window, mouse);
 		waypointsToggle.draw(window, mouse);
 		//viewDropdown.draw(window, mouse); (was drawn alone, last)
 		//the dropdowns are drawn last, bottom one first, so an open list covers the map, the panel and the dropdowns below it
@@ -1084,8 +1010,7 @@ int main(int argc, char* argv[])
 			centerText(toast, toastBox.getPosition().x, toastBox.getPosition().y);
 			window.draw(toast);
 		}
-		//the dialog and the EXPORT panel go over everything
-		exportPanel.draw(window, mouse);
+		//the dialog goes over everything
 		dialog.draw(window, mouse);
 		/* DRAW OBJECTS HERE */
 

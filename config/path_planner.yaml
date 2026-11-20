@@ -1,0 +1,20 @@
+# Parameters of the path planner core and the AStarTileMap app (core/config/Configuration.hpp).
+# A key left out keeps its default from Configuration.hpp.
+
+grid_map:
+  # The incoming grid_map_msgs/GridMap carries these three layers.
+  elevation_layer: elevation            # m, NaN unknown (the Terrain and Elevation views)
+  traversability_layer: traversability  # NaN unknown, 0 blocked, (0, 1] traversable (what the planners read)
+  variance_layer: variance              # m^2, the elevation's variance (the Variance view)
+  # A map name that has no saved file starts a blank map of this size.
+  new_map_size: 36                      # cells per side
+  new_map_resolution: 0.1               # m per cell
+
+planner:
+  algorithm: traversability_a_star      # first choice in the menu: a_star | traversability_a_star
+  traversability_weight: 2.0            # w_T >= 0: a move into v costs D * (1 + w_T * (1 - T(v)))
+  allow_unknown_start: true             # Go2 start-cell policy: accept an unknown start (the robot's blind spot)
+
+brush:
+  traversability_step: 0.05             # Up / Down change the brush value by this much
+  traversability_big_step: 0.25         # with Shift held

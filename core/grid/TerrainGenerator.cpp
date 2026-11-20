@@ -1,62 +1,55 @@
-#include "TerrainGenerator.h"
-#include <algorithm>
-#include <cmath>
-#include <random>
+#include "TerrainGenerator.hpp"
 
-static const double PI = 3.14159265358979323846;
 
-GridMap createFlatMap(int columns, int rows, double resolution) {
-	GridMap map(columns, rows, resolution);
-	map.addLayer("elevation", 0.f);
-	return map;
+namespace path_planner
+{
+
+
+GridMap build_flat_grid_map( int columns, int rows, double resolution,
+                             const std::string & elevation_layer,
+                             const std::string & traversability_layer,
+                             const std::string & variance_layer )
+{
+
+
+    // pseudo-code:
+    // map = columns x rows at resolution
+    // elevation = 0,  traversability = 1,  variance = 0      everywhere
+
+
+    GridMap map( columns, rows, resolution );
+
+    map.addLayer( elevation_layer,      0.f );
+    map.addLayer( traversability_layer, 1.f );
+    map.addLayer( variance_layer,       0.f );
+
+
+    return map;
 }
 
-void addDunes(GridMap& map, double amplitude, double wavelengthX, double wavelengthY, double phase) {
-	std::vector<float>& elevation = map.getLayer("elevation");
-	for (int row = 0; row < map.getRows(); row++) {
-		for (int column = 0; column < map.getColumns(); column++) {
-			double x, y;
-			map.getPosition(column, row, x, y);
-			elevation[map.getIndex(column, row)] += (float)(amplitude * std::sin(2 * PI * x / wavelengthX + phase) * std::cos(2 * PI * y / wavelengthY));
-		}
-	}
+
+Eigen::MatrixXd get_elevation_matrix( const GridMap & map, const std::string & layer )
+{
+
+
+    // pseudo-code:
+    // Z( r, c ) = layer( c, r )      for every row r and column c
+
+
+    const std::vector<float> & values = map.getLayer( layer );
+    Eigen::MatrixXd            matrix( map.getRows(), map.getColumns() );
+
+    for ( int row = 0; row < map.getRows(); row++ )
+    {
+        for ( int column = 0; column < map.getColumns(); column++ )
+        {
+            matrix( row, column ) = values[ map.getIndex( column, row ) ];
+        }
+    }
+
+
+    return matrix;
 }
 
-void addHill(GridMap& map, int centreColumn, int centreRow, double height, double radius) {
-	std::vector<float>& elevation = map.getLayer("elevation");
-	double cx, cy;
-	map.getPosition(centreColumn, centreRow, cx, cy);
-	for (int row = 0; row < map.getRows(); row++) {
-		for (int column = 0; column < map.getColumns(); column++) {
-			double x, y;
-			map.getPosition(column, row, x, y);
-			double distanceSquared = (x - cx) * (x - cx) + (y - cy) * (y - cy);
-			elevation[map.getIndex(column, row)] += (float)(height * std::exp(-distanceSquared / (2 * radius * radius)));
-		}
-	}
-}
 
-void addNoiseInRectangle(GridMap& map, int column0, int row0, int column1, int row1, double amplitude, unsigned int seed) {
-	std::vector<float>& elevation = map.getLayer("elevation");
-	std::mt19937 random(seed);
-	std::uniform_real_distribution<double> bump(-amplitude, amplitude);
-	for (int row = std::max(0, row0); row <= std::min(map.getRows() - 1, row1); row++) {
-		for (int column = std::max(0, column0); column <= std::min(map.getColumns() - 1, column1); column++) {
-			elevation[map.getIndex(column, row)] += (float)bump(random);
-		}
-	}
-}
-
-void addNoise(GridMap& map, double amplitude, unsigned int seed) {
-	addNoiseInRectangle(map, 0, 0, map.getColumns() - 1, map.getRows() - 1, amplitude, seed);
-}
-
-void addBlock(GridMap& map, int column0, int row0, int column1, int row1, double height) {
-	std::vector<float>& elevation = map.getLayer("elevation");
-	for (int row = std::max(0, row0); row <= std::min(map.getRows() - 1, row1); row++) {
-		for (int column = std::max(0, column0); column <= std::min(map.getColumns() - 1, column1); column++) {
-			float& z = elevation[map.getIndex(column, row)];
-			z = std::max(z, (float)height);
-		}
-	}
-}
+} // namespace path_planner

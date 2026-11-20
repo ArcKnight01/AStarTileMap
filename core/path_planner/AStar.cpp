@@ -1,94 +1,223 @@
-#include <cstdint>
-#include <limits>
-#include <queue>
-#include "PathPlanner.h"
-#include "PlannerInternal.h"
-
-// A*: best-first search on f = g + h. searchBestFirst() is also Dijkstra's (Dijkstra.cpp calls it with h = 0).
-
-namespace planner_detail {
-
-// (documented in PlannerInternal.h)
-PathResult searchBestFirst(const GridMap& map, const PlannerParameters& parameters, int start, int end, bool useHeuristic) {
+#include "AStar.hpp"
+#include <algorithm>
+#include "Graph.hpp"
 
 
-	// pseudo-code:
-	// g(s) = 0;  OPEN = { (f = h(s), h(s), s) }   (a binary min-heap on f, ties: lower h)
-	// while OPEN is not empty:
-	//     n = pop OPEN;  if n is CLOSED: skip it (a stale entry: n was pushed again with a lower g and already expanded)
-	//     CLOSED(n) = true
-	//     if n == goal: retrace the parents from the goal; done
-	//     for each neighbour m not CLOSED:
-	//         g~ = g(n) + stepCost(n, m)
-	//         if g~ < g(m):  g(m) = g~,  parent(m) = n,  push (g~ + h(m), h(m), m) onto OPEN
-	// OPEN empty: no path
-	// (h is consistent, so the first time a cell is popped its g is final: CLOSED cells are never reopened, and
-	//  pushing again instead of decreasing a key costs only a few stale entries.)
+namespace path_planner
+{
 
 
-	struct OpenEntry {
-		double f, h;
-		int cell;
-	};
-	struct LaterFirst { //std::priority_queue keeps the "largest" on top, so this puts the lowest f (then h) there
-		bool operator()(const OpenEntry& a, const OpenEntry& b) const {
-			return a.f > b.f || (a.f == b.f && a.h > b.h);
-		}
-	};
-
-	PathResult result;
-	result.status = checkEndpoints(map, parameters, start, end);
-	if (result.status != PlanStatus::Found) return result;
-	result.status = PlanStatus::NoPath;
-
-
-	int cellCount = map.getCellCount();
-	double minimumCost = useHeuristic ? getMinimumWalkableCost(map, parameters) : 0.0;
-	auto heuristic = [&](int cell) { return useHeuristic ? getHeuristic(map, parameters, minimumCost, cell, end) : 0.0; };
-	std::vector<double> gCost(cellCount, std::numeric_limits<double>::infinity());
-	std::vector<int> parent(cellCount, -1);
-	std::vector<std::uint8_t> closed(cellCount, 0);
-	std::priority_queue<OpenEntry, std::vector<OpenEntry>, LaterFirst> open;
-	std::vector<int> neighbours;
-
-	gCost[start] = 0;
-	double hStart = heuristic(start);
-	open.push({ hStart, hStart, start });
-
-
-	while (!open.empty()) {
-		int current = open.top().cell;
-		open.pop();
-		if (closed[current]) continue; //stale entry
-		closed[current] = 1;
-		result.searchedCells.push_back(current); //shown in purple
-
-		if (current == end) {
-			result.status = PlanStatus::Found;
-			result.path = retracePath(parent, end);
-			result.cost = getPathCost(map, parameters, result.path);
-			return result;
-		}
-
-		getNeighbours(map, parameters, current, neighbours);
-		for (int neighbour : neighbours) {
-			if (closed[neighbour]) continue;
-			double tentative = gCost[current] + getStepCost(map, parameters, current, neighbour);
-			if (tentative < gCost[neighbour]) {
-				gCost[neighbour] = tentative;
-				parent[neighbour] = current;
-				double h = heuristic(neighbour);
-				open.push({ tentative + h, h, neighbour });
-			}
-		}
-	}
-
-
-	return result; //OPEN ran out without reaching the end: no path exists
+AStar::AStar( bool allow_unknown_start )
+{
+    this->allow_unknown_start = allow_unknown_start;
 }
 
-} // namespace planner_detail
 
-PathResult pathfindingAstar(const GridMap& map, const PlannerParameters& parameters, int start, int end) {
-	return planner_detail::searchBestFirst(map, parameters, start, end, true);
+PathResult AStar::solve_path( const Grid & grid, const Cell & start, const Cell & target )
+{
+
+
+    // pseudo-code:
+    // graph = Graph( grid )
+    // if start or target is outside the map, unknown, or not traversable          (strict check)
+    //     return PathResult( no_path, [], infinity )
+    // (with allow_unknown_start, the start-cell policy replaces this check: see the block below)
+    //
+    // resize workspace for grid.cellCount() if needed
+    // clear OPEN
+    // clear OPEN and CLOSED membership flags
+    //
+    // g_cost[ start ] = 0
+    // h_cost[ start ] = D( start, target )
+    // parent[ start ] = none
+    // add start to OPEN and mark it open
+    //
+    // while OPEN is not empty
+    //     current = node in OPEN with the lowest f_cost
+    //     if tied, choose the node with lower h_cost
+    //     remove current from OPEN and mark it closed
+    //
+    //     if current == target
+    //         path = follow parent from target back to start, reversed
+    //         return PathResult( found, path, g_cost[ target ] )
+    //
+    //     foreach neighbour in graph.getNeighbours( current )
+    //         if neighbour is in CLOSED
+    //             skip to the next neighbour
+    //
+    //         if neighbour is not in OPEN OR
+    //            g_cost[ current ] + D( current, neighbour ) < g_cost[ neighbour ]
+    //             set g_cost[ neighbour ] to g_cost[ current ] + D( current, neighbour )
+    //             set h_cost[ neighbour ] to D( neighbour, target )
+    //             set parent[ neighbour ] to current
+    //
+    //             if neighbour is not in OPEN
+    //                 add neighbour to OPEN and mark it open
+    //
+    // return PathResult( no_path, [], infinity )
+
+
+    Graph      graph( grid );
+    PathResult no_path;
+
+
+    if ( allow_unknown_start )
+    {
+        // start-cell policy:
+        // if start is outside the map                       return no_path
+        // if start is neither traversable nor unknown       return no_path
+        // if target is outside the map                      return no_path
+        // if start == target and start is unknown           return found with [ start ] and cost 0
+        // if target is unknown or not traversable           return no_path
+        // (the first move must enter a known traversable cell and pass the corner rule: Graph does that)
+
+        if ( !grid.is_inside( start ) )
+        {
+            return no_path;
+        }
+
+        if ( !grid.is_traversable( start ) && !grid.is_unknown( start ) )
+        {
+            return no_path;
+        }
+
+        if ( !grid.is_inside( target ) )
+        {
+            return no_path;
+        }
+
+        if ( start.equals( target ) && grid.is_unknown( start ) )
+        {
+            PathResult found;
+            found.status     = PlanStatus::found;
+            found.cells      = { start };
+            found.total_cost = 0.0;
+            return found;
+        }
+
+        if ( grid.is_unknown( target ) || !grid.is_traversable( target ) )
+        {
+            return no_path;
+        }
+    }
+    else if ( !grid.is_traversable( start ) || !grid.is_traversable( target ) )
+    {
+        // is_traversable is false outside the map, on unknown cells, and on blocked cells
+        return no_path;
+    }
+
+
+    int cell_count = grid.get_cell_count();
+
+    if ( (int)g_cost.size() != cell_count )
+    {
+        g_cost.resize( cell_count );
+        h_cost.resize( cell_count );
+        parent.resize( cell_count );
+    }
+
+    open.clear();
+    in_open.assign( cell_count, false );
+    in_closed.assign( cell_count, false );
+    // each discovered cell gets fresh costs and a parent before use
+
+
+    std::vector<Cell> closed_cells;
+    int               start_index = grid.get_index( start );
+
+    g_cost[ start_index ] = 0.0;
+    h_cost[ start_index ] = graph.get_distance( start, target );
+    parent[ start_index ] = std::nullopt;
+    open.push_back( start );
+    in_open[ start_index ] = true;
+
+
+    while ( !open.empty() )
+    {
+        // current = node in OPEN with the lowest f_cost (f = g + h, computed from the current values); ties: lower h_cost
+        std::size_t best = 0;
+
+        for ( std::size_t k = 1; k < open.size(); k++ )
+        {
+            int    candidate_index = grid.get_index( open[ k ] );
+            int    best_index      = grid.get_index( open[ best ] );
+            double f_candidate     = g_cost[ candidate_index ] + h_cost[ candidate_index ];
+            double f_best          = g_cost[ best_index ] + h_cost[ best_index ];
+
+            if ( f_candidate < f_best || ( f_candidate == f_best && h_cost[ candidate_index ] < h_cost[ best_index ] ) )
+            {
+                best = k;
+            }
+        }
+
+        Cell current       = open[ best ];
+        int  current_index = grid.get_index( current );
+
+        open.erase( open.begin() + best );
+        in_open[ current_index ]   = false;
+        in_closed[ current_index ] = true;
+        closed_cells.push_back( current );
+
+
+        if ( current.equals( target ) )
+        {
+            std::vector<Cell>   path;
+            std::optional<Cell> cursor = target;
+
+            while ( cursor )
+            {
+                path.push_back( *cursor );
+                cursor = parent[ grid.get_index( *cursor ) ];
+            }
+
+            std::reverse( path.begin(), path.end() );
+
+
+            PathResult found;
+            found.status       = PlanStatus::found;
+            found.cells        = path;
+            found.total_cost   = g_cost[ grid.get_index( target ) ];
+            found.open_cells   = open;
+            found.closed_cells = closed_cells;
+            return found;
+        }
+
+
+        for ( const Cell & neighbour : graph.get_neighbours( current ) )
+        {
+            // Graph has skipped outside, unknown, and non-traversable cells
+            int neighbour_index = grid.get_index( neighbour );
+
+            if ( in_closed[ neighbour_index ] )
+            {
+                continue;
+            }
+
+
+            double tentative_g_cost = g_cost[ current_index ] + graph.get_distance( current, neighbour );
+
+            // the left side of the OR handles a first visit without reading its previous cost
+            if ( !in_open[ neighbour_index ] || tentative_g_cost < g_cost[ neighbour_index ] )
+            {
+                g_cost[ neighbour_index ] = tentative_g_cost;
+                h_cost[ neighbour_index ] = graph.get_distance( neighbour, target );
+                parent[ neighbour_index ] = current;
+
+                if ( !in_open[ neighbour_index ] )
+                {
+                    open.push_back( neighbour );
+                    in_open[ neighbour_index ] = true;
+                }
+            }
+        }
+    }
+
+
+    no_path.closed_cells = closed_cells; // OPEN ran out: open_cells stays empty
+
+
+    return no_path;
 }
+
+
+} // namespace path_planner
