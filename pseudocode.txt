@@ -1,0 +1,56 @@
+A* path planner (core/path_planner/AStar.cpp, PathPlanner.cpp)
+================================================================
+
+Inputs   cost layer c(n) (from the cost map), start s, goal g, resolution res
+Params   lethalCost (60), w = costWeight (1.0), allowCornerCutting (false)
+Output   status, path s ... g (cells), searched cells, path cost
+
+Definitions
+-----------
+walkable(n)    c(n) < lethalCost            (unknown / NaN is never walkable)
+N(n)           the 8 cells around n that are on the map and walkable;
+               a diagonal step also needs both side cells walkable (no corner cutting)
+d(n, m)        res * sqrt(dx^2 + dy^2)      (res straight, res*sqrt(2) diagonal; metres)
+step(n, m)     d(n, m) * (1 + w * (c(n) + c(m)) / 2)
+octile(n, g)   res * (max(|dx|,|dy|) + (sqrt(2) - 1) * min(|dx|,|dy|))
+c_min          lowest cost of any walkable cell
+h(n)           (1 + w * c_min) * octile(n, g)          admissible and consistent
+
+Algorithm
+---------
+A*(s, g):
+    if s or g is off the map            return StartOutsideMap / EndOutsideMap
+    if not walkable(s)                  return StartNotWalkable     (s is never moved)
+    if not walkable(g)                  return EndNotWalkable
+
+    for every cell n:  g(n) = infinity,  parent(n) = none,  CLOSED(n) = false
+    g(s) = 0
+    OPEN = min-heap ordered by f, ties by lower h
+    push (f = h(s), h(s), s) onto OPEN
+
+    while OPEN is not empty:
+        n = pop OPEN
+        if CLOSED(n): continue                 stale entry (n was pushed again with a lower g)
+        CLOSED(n) = true
+
+        if n == g:
+            path = follow parent from g back to s, reversed
+            return Found, path, cost = sum of step() along path
+
+        for m in N(n):
+            if CLOSED(m): continue
+            g~ = g(n) + step(n, m)
+            if g~ < g(m):
+                g(m) = g~
+                parent(m) = n
+                push (g~ + h(m), h(m), m) onto OPEN   (lazy deletion: no decrease-key)
+
+    return NoPath                              OPEN ran out
+
+Notes
+-----
+- h is consistent, so a cell's g is final the first time it is popped: CLOSED cells are never reopened.
+- Dijkstra's (Dijkstra.cpp) is the same loop with h = 0.
+- After A*: prunePath (core/waypoints) keeps a cell only where the straight line from the last kept cell stops being
+  allowed (it crosses no lethal cell, follows the same corner rule, and its line integral of 1 + w*c is no more than
+  the path it replaces); makeWaypoints then splits the pruned path into pieces of at most 0.4 m.

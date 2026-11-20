@@ -296,14 +296,15 @@ The C++ format mirrors the Python format as closely as the language allows, so t
 
 **Declarations and types**
 
-- Use Eigen for vectors and matrices. Place all `#include` directives at the top of the file, and never use `using namespace`. Declare in a header (`#pragma once`) and define in a source file only when the project requires it; otherwise keep the function in a single header.
-- A function defined in a header must be marked `inline`, otherwise including the header from two source files breaks the one-definition rule.
+- Use Eigen for vectors and matrices. Place all `#include` directives at the top of the file, and never use `using namespace`.
+- Declare every function and class in a header (`.hpp`, starting with `#pragma once`) and define it in a source file (`.cpp`) of the same name. The header holds the declarations, structs, enums, and Doxygen blocks, so it reads as the interface. The source file includes its own header and holds the bodies, with the pseudocode. A class is declared in the header with its members, and its member functions are defined in the source file as `ClassName::function_name`.
+- Only templates, which the compiler needs in full wherever they are used, are defined in a header. A function defined in a header must be marked `inline`, otherwise including the header from two source files breaks the one-definition rule.
 - Write the type of every parameter and the return type explicitly. Pass matrices by `const` reference and return by value. Use `double` precision. Avoid `auto` except where a type is genuinely unwieldy.
 
 **Documentation**
 
 - Document each function with a Doxygen block (`/** ... */`) directly above the signature, with no empty line between the block and the signature: a concise summary, then `@param` for every parameter and `@return`, stating shape, physical units, and conventions. This takes the place of the Python docstring.
-- When a function is declared in a header and defined in a source file, the block belongs on the declaration in the header, because that is where hover documentation is read from. The definition may omit it.
+- The block belongs on the declaration in the header, because that is where hover documentation is read from. The definition in the source file omits it.
 
 **Body layout**
 
@@ -317,7 +318,10 @@ The C++ format mirrors the Python format as closely as the language allows, so t
 - Preserve existing comments and the blank-line rules of section 3.1 (print statements, comments, and doc blocks are separated from adjacent code by at least one empty line).
 - Do not create additional helpers unless requested.
 
+The declaration, in `transforms.hpp`:
+
 ```cpp
+#pragma once
 #include <Eigen/Dense>
 
 
@@ -328,8 +332,18 @@ The C++ format mirrors the Python format as closely as the language allows, so t
  * @param T_sd  Desired end-effector pose, shape (4, 4).
  * @return      Body-frame error transform, shape (4, 4).
  */
-inline Eigen::Matrix4d compute_body_error_transform( const Eigen::Matrix4d & T_sb,
-                                                     const Eigen::Matrix4d & T_sd )
+Eigen::Matrix4d compute_body_error_transform( const Eigen::Matrix4d & T_sb,
+                                              const Eigen::Matrix4d & T_sd );
+```
+
+The definition, in `transforms.cpp`:
+
+```cpp
+#include "transforms.hpp"
+
+
+Eigen::Matrix4d compute_body_error_transform( const Eigen::Matrix4d & T_sb,
+                                              const Eigen::Matrix4d & T_sd )
 {
 
 
@@ -633,10 +647,21 @@ The mathematics lives in `package_name.core`, which has no ROS imports. The node
 
 ### 6.10 References
 
+The sources for this section. Where they disagree with sections 3 and 4 on code layout, sections 3 and 4 govern (see the
+precedence note at the top of section 6).
+
+**Packages and project conventions**
+
+- [Creating your first ROS 2 package (Jazzy tutorial)](https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Creating-Your-First-ROS2-Package.html): `ros2 pkg create`, the package layout, and `package.xml`
+- [Robotics Backend guide to mixed Python and C++ packages](https://roboticsbackend.com/ros2-package-for-both-python-and-cpp-nodes/): section 6.2.3
+- [ROS 2 developer guide (Jazzy)](https://docs.ros.org/en/jazzy/The-ROS2-Project/Contributing/Developer-Guide.html): versioning, testing, documentation, and package quality
 - [ROS 2 code style and language versions](https://docs.ros.org/en/jazzy/The-ROS2-Project/Contributing/Code-Style-Language-Versions.html)
+- [ROS 2 Cookbook](https://fer.gs/ros2_cookbook/): short, practical recipes (parameters, QoS, TF, launch, rosbag, CMake)
+
+**Frames, communication, and navigation**
+
 - [REP 105](https://reps.openrobotics.org/rep-0105/)
 - [ROS 2 quality of service settings](https://docs.ros.org/en/jazzy/Concepts/Intermediate/About-Quality-of-Service-Settings.html)
-- [Robotics Backend guide to mixed Python and C++ packages](https://roboticsbackend.com/ros2-package-for-both-python-and-cpp-nodes/)
 - [Nav2 transform setup guide](https://docs.nav2.org/setup_guides/transformation/setup_transforms.html)
 
 ---
