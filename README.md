@@ -55,9 +55,9 @@ reverse) is [`docs/design.md`](docs/design.md). Every file, with its pseudocode,
 [`docs/core_structure.md`](docs/core_structure.md) and [`docs/user_interface_structure.md`](docs/user_interface_structure.md).
 Old implementations are kept in [`.archive/`](.archive/README.md).
 
-<p align="center"><img src="docs/images/astar-current-dungeon.png" alt="Refactored terrain-map visualizer: dungeon example (existing portfolio screenshot)." width="760"></p>
+<p align="center"><img src="docs/images/astar-current-dungeon.png" alt="Refactored terrain-map visualizer: dungeon example." width="760"></p>
 
-*Refactored terrain-map visualizer: dungeon example (existing portfolio screenshot).*
+*Refactored terrain-map visualizer: dungeon example.*
 
 ## Software Architecture
 
@@ -186,13 +186,13 @@ swatch; Variance `0 →` the largest on the map. Unknown cells are black in ever
 (terrain editing is archived).
 
 
-<p align="center"><img src="docs/images/astar-rugged-distance.png" alt="Distance-only A* on the rugged traversability map (existing portfolio screenshot)." width="760"></p>
+<p align="center"><img src="docs/images/astar-rugged-distance.png" alt="Distance-only A* on the rugged traversability map." width="760"></p>
 
-*Distance-only A* on the rugged traversability map (existing portfolio screenshot).*
+*Distance-only A* on the rugged traversability map.*
 
-<p align="center"><img src="docs/images/astar-rugged-weighted.png" alt="Traversability-weighted A* on the same map (existing portfolio screenshot)." width="760"></p>
+<p align="center"><img src="docs/images/astar-rugged-weighted.png" alt="Traversability-weighted A* on the same map." width="760"></p>
 
-*Traversability-weighted A* on the same map (existing portfolio screenshot).*
+*Traversability-weighted A* on the same map.*
 
 
 ### `run.sh` — arguments
