@@ -1,4 +1,36 @@
-# AStarTileMap: `refactor_pathplanning` branch
+<h1 align="center">AStarTileMap — refactor_pathplanning</h1>
+
+<p align="center">
+  <a href="https://isocpp.org/"><img src="https://img.shields.io/badge/C%2B%2B-17-00599C" alt="C++17"></a>
+  <a href="https://cmake.org/"><img src="https://img.shields.io/badge/CMake-3.16%2B-064F8C" alt="CMake 3.16+"></a>
+  <a href="https://www.sfml-dev.org/"><img src="https://img.shields.io/badge/SFML-2.5%2B-8CC445" alt="SFML 2.5+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue" alt="MIT"></a>
+</p>
+
+**Key Dependencies:** [CMake](https://cmake.org/) · [SFML](https://www.sfml-dev.org/) · [Eigen](https://eigen.tuxfamily.org/) · [yaml-cpp](https://github.com/jbeder/yaml-cpp)
+
+**Documentation:** [Design](docs/design.md) · [Core](docs/core_structure.md) · [User interface](docs/user_interface_structure.md) · [Project portfolio](https://www.aidanrc.com/tilemap-sfml-project/)
+
+A separate C++ terrain-map path-planning core and SFML visualizer, comparing A* and traversability-weighted A*.
+
+## Table of Contents
+
+- [Description](#description)
+- [Software Architecture](#software-architecture)
+- [Dependencies](#dependencies)
+- [Quick Start](#quick-start)
+- [Installation](#installation)
+- [Build](#build)
+- [Usage](#usage)
+- [Configuration](#configuration)
+- [Tests](#tests)
+- [Implementation Status](#implementation-status)
+- [Authors and Contributors](#authors-and-contributors)
+- [References](#references)
+- [License](#license)
+- [Related Repositories](#related-repositories)
+
+## Description
 
 A* path planning on an **elevation map** with a traversability layer, the planning side of the EECE 5554 project
 (terrain-aware elevation mapping and A* path planning for a Unitree Go2 on sand). This branch is the path-planning core
@@ -23,48 +55,30 @@ reverse) is [`docs/design.md`](docs/design.md). Every file, with its pseudocode,
 [`docs/core_structure.md`](docs/core_structure.md) and [`docs/user_interface_structure.md`](docs/user_interface_structure.md).
 Old implementations are kept in [`.archive/`](.archive/README.md).
 
----
+<p align="center"><img src="docs/images/astar-current-dungeon.png" alt="Refactored terrain-map visualizer: dungeon example (existing portfolio screenshot)." width="760"></p>
 
-## Running it
+*Refactored terrain-map visualizer: dungeon example (existing portfolio screenshot).*
 
-A C++17 compiler, CMake ≥ 3.16, SFML 2.5 or 2.6, Eigen 3.3+ and yaml-cpp. On Ubuntu:
-```bash
-sudo apt install build-essential cmake libsfml-dev libeigen3-dev libyaml-cpp-dev
+## Software Architecture
+
+- **Language:** C++17.
+- **Key Libraries:** SFML for the GUI; Eigen and yaml-cpp for the core and configuration.
+- **Runtime Orchestration:** [Main.cpp](src/UserInterface/Main.cpp) coordinates the SFML app.
+
+### Key Modules
+
+- [Core](src/Core/) — map representation, planners and waypoint construction.
+- [UserInterface](src/UserInterface/) — visualization, user input and map files.
+
+### Data Flow
+
+```mermaid
+flowchart LR
+    MAP["Grid-map layers"] --> CORE["Core planner"] --> PATH["Cell path and waypoints"] --> UI["SFML visualization"]
 ```
 
-```bash
-./run.sh
-```
-This builds (only what changed) and opens the **menu**. `./run.sh patchy` opens it with "patchy" already in the map name
-box, and `./run.sh --clean` rebuilds from scratch first.
+### The planners
 
-### Tests
-```bash
-cmake --build build && ctest --test-dir build --output-on-failure
-```
-`tests/TestPathPlanner.cpp` checks the core (no SFML), in the design document's implementation order: the map, cells,
-conversions and neighbour rules on a non-square map; distance-only A* against hand-computed costs (including the
-corner rule at a gap); Traversability A* at zero, high and low weights; pruning, waypoint poses and paths; unknown and
-outside cells and every failure reason; the message round trip; the configuration; and a path on every example map.
-
----
-
-## Configuration: `config/path_planner.yaml`
-
-One file, three sections. The core loads `grid_map` and `planner` (`path_planner::loadConfiguration`, in `src/Core/Yaml`; a
-ROS 2 node would fill the same structs from its parameters); the app loads
-`user_interface` (`loadUserInterfaceConfiguration`). A key left out keeps its default; a missing file keeps all of them.
-
-| Section | Key | Default | Meaning |
-|---|---|---|---|
-| `grid_map` | `elevation_layer`, `traversability_layer`, `variance_layer` | `elevation`, `traversability`, `variance` | layer names in the incoming map |
-| `planner` | `traversability_weight` | 2.0 | `w_T ≥ 0`: a move into `v` costs `D · (1 + w_T · (1 − T(v)))` |
-| `user_interface` | `algorithm` | `traversability_a_star` | the menu's first choice: `a_star` or `traversability_a_star` |
-| | `new_map_size`, `new_map_resolution` | 36, 0.1 m | a map the menu creates: cells per side, metres per cell |
-
----
-
-## The planners
 
 Both share the map, the legal moves and the heuristic, and differ only in the move cost (`D` is the octile distance in
 metres; the full loops are in [`docs/design.md`](docs/design.md#the-two-algorithms)):
@@ -84,9 +98,43 @@ metres; the full loops are in [`docs/design.md`](docs/design.md#the-two-algorith
   an array of `Waypoint` poses (position + orientation), each facing the next; the last takes the `GoalPose`'s
   orientation, or keeps the last stretch's heading. `computePathLength(path)` gives its length.
 
----
+## Dependencies
 
-## The maps (in `maps/`)
+A C++17 compiler, CMake ≥ 3.16, SFML 2.5 or 2.6, Eigen 3.3+ and yaml-cpp. On Ubuntu:
+```bash
+sudo apt install build-essential cmake libsfml-dev libeigen3-dev libyaml-cpp-dev
+```
+
+## Quick Start
+
+```bash
+./run.sh
+```
+This builds (only what changed) and opens the **menu**. `./run.sh patchy` opens it with "patchy" already in the map name
+box, and `./run.sh --clean` rebuilds from scratch first.
+
+## Installation
+
+From a development directory, clone the documented branch and install the prerequisites listed under [Dependencies](#dependencies).
+
+```bash
+git clone --branch refactor_pathplanning https://github.com/ArcKnight01/AStarTileMap.git
+cd AStarTileMap
+```
+
+## Build
+
+[run.sh](run.sh) configures and builds the executable in `build/` before launching. The same build can be invoked from the repository root with:
+
+```bash
+cmake -S . -B build
+cmake --build build
+```
+
+## Usage
+
+### The maps (in `maps/`)
+
 
 All are 72 × 72 cells at 0.1 m per cell, converted once from the `costmap` branch's maps.
 
@@ -109,7 +157,9 @@ one of the three layers gets it filled as unknown when it loads.
 
 ---
 
-## Screens and controls
+
+### Screens and controls
+
 
 **MENU:** the map name, the algorithm, the size of a new map (5–180 cells per side), **START** and **EXIT** (or Esc).
 
@@ -135,7 +185,66 @@ Elevation the same with the colour map; Traversability `1 → 0+` with lethal ce
 swatch; Variance `0 →` the largest on the map. Unknown cells are black in every view. The map itself is not edited
 (terrain editing is archived).
 
+
+<p align="center"><img src="docs/images/astar-rugged-distance.png" alt="Distance-only A* on the rugged traversability map (existing portfolio screenshot)." width="760"></p>
+
+*Distance-only A* on the rugged traversability map (existing portfolio screenshot).*
+
+<p align="center"><img src="docs/images/astar-rugged-weighted.png" alt="Traversability-weighted A* on the same map (existing portfolio screenshot)." width="760"></p>
+
+*Traversability-weighted A* on the same map (existing portfolio screenshot).*
+
+
+### `run.sh` — arguments
+
+| Argument | Default | Description |
+|---|---|---|
+| `--clean` | Off | Rebuild from scratch before launching. |
+| Positional map name | Empty | Prefill the map name in the menu. |
+
+## Configuration
+
+One file, three sections. The core loads `grid_map` and `planner` (`path_planner::loadConfiguration`, in `src/Core/Yaml`; a
+ROS 2 node would fill the same structs from its parameters); the app loads
+`user_interface` (`loadUserInterfaceConfiguration`). A key left out keeps its default; a missing file keeps all of them.
+
+| Section | Key | Default | Meaning |
+|---|---|---|---|
+| `grid_map` | `elevation_layer`, `traversability_layer`, `variance_layer` | `elevation`, `traversability`, `variance` | layer names in the incoming map |
+| `planner` | `traversability_weight` | 2.0 | `w_T ≥ 0`: a move into `v` costs `D · (1 + w_T · (1 − T(v)))` |
+| `user_interface` | `algorithm` | `traversability_a_star` | the menu's first choice: `a_star` or `traversability_a_star` |
+| | `new_map_size`, `new_map_resolution` | 36, 0.1 m | a map the menu creates: cells per side, metres per cell |
+
+## Tests
+
+```bash
+cmake --build build && ctest --test-dir build --output-on-failure
+```
+`tests/TestPathPlanner.cpp` checks the core (no SFML), in the design document's implementation order: the map, cells,
+conversions and neighbour rules on a non-square map; distance-only A* against hand-computed costs (including the
+corner rule at a gap); Traversability A* at zero, high and low weights; pruning, waypoint poses and paths; unknown and
+outside cells and every failure reason; the message round trip; the configuration; and a path on every example map.
+
+## Implementation Status
+
 ### Not on this branch
+
 - **Terrain editing**, the **start-cell policy**, and the **pit / wall** drawing: archived in `.archive/`.
 - **The character** (WASD movement): a relic of TileMap in `src/UserInterface/Legacy/`, not built.
 - **The ROS 2 node** (`PathPlannerNode`, rolling window, TF, D\* Lite) from the design doc comes after the core.
+
+## Authors and Contributors
+
+Aidan Carrier — project author.
+
+## References
+
+[ROS 2 GridMap message reference](https://github.com/ANYbotics/grid_map/tree/jazzy/grid_map_msgs/msg) · [Core design](docs/design.md).
+
+## License
+
+[MIT License](LICENSE).
+
+## Related Repositories
+
+[Main branch](https://github.com/ArcKnight01/AStarTileMap/tree/main) — earlier tile-map graph-search visualizer.
