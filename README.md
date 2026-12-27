@@ -47,9 +47,9 @@ This repo merges my two old Visual Studio projects into one CMake project that b
 A\* is implemented in `Board::pathfinding()` as the simplest version of Sebastian Lague's algorithm, with Dijkstra's, BFS and DFS
 next to it in `src/Pathfinding.cpp`. See [Path planning](#path-planning).
 
-<p align="center"><img src="docs/images/astar-legacy-dungeon.png" alt="Main branch: tile-map visualizer on a dungeon map (existing portfolio screenshot)." width="760"></p>
+<p align="center"><img src="docs/images/astar-legacy-dungeon.png" alt="Main branch: tile-map visualizer on a dungeon map." width="760"></p>
 
-*Main branch: tile-map visualizer on a dungeon map (existing portfolio screenshot).*
+*Main branch: tile-map visualizer on a dungeon map.*
 
 ## Software Architecture
 
@@ -313,9 +313,9 @@ result (path length in tiles, path cost, tiles searched, or "No path!"), a contr
 ---
 
 
-<p align="center"><img src="docs/images/astar-legacy-menu.png" alt="Main branch: map and algorithm selection menu (existing portfolio screenshot)." width="760"></p>
+<p align="center"><img src="docs/images/astar-legacy-menu.png" alt="Main branch: map and algorithm selection menu." width="760"></p>
 
-*Main branch: map and algorithm selection menu (existing portfolio screenshot).*
+*Main branch: map and algorithm selection menu.*
 
 ### Controls
 
